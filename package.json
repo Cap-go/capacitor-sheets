@@ -1,6 +1,6 @@
 {
   "name": "@capgo/capacitor-sheets",
-  "version": "8.4.1",
+  "version": "8.4.2",
   "description": "Framework-agnostic swipeable sheets, drawers, dialogs, and scroll primitives for Capacitor apps",
   "type": "module",
   "main": "dist/index.mjs",
