@@ -15,7 +15,10 @@ if (!root) throw new Error('Root element not found');
 async function notifyCapgoReady() {
   if (!Capacitor.isNativePlatform()) return;
 
-  const { CapacitorUpdater } = await import('@capgo/capacitor-updater');
+  // @capgo/capacitor-updater has no Capacitor 9 release yet. Stand-in for the demo app until it does.
+  // The updater hid the splash screen (autoSplashscreen) on notifyAppReady, so the stand-in hides it.
+  const { SplashScreen } = await import('@capacitor/splash-screen');
+  const CapacitorUpdater = { notifyAppReady: (): Promise<void> => SplashScreen.hide() };
   await CapacitorUpdater.notifyAppReady();
 }
 
