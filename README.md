@@ -194,7 +194,7 @@ Each framework example opens the same 16-usecase gallery, so StackBlitz is usefu
 ## Mobile Test App
 
 The repo includes a Capacitor app that wraps the React gallery so the sheets can be tested on real iOS and Android devices. The app id is `app.capgo.capacitor.sheets`.
-Capacitor 8 requires Node.js 22 or newer for local mobile commands.
+The demo app targets Capacitor 9, which requires Node.js 22 or newer for local mobile commands.
 
 ```bash
 npm run build:mobile
@@ -268,6 +268,18 @@ If you prefer Manual Setup, install the plugin by running the following commands
 npm install @capgo/capacitor-sheets
 npx cap sync
 ```
+
+## Capacitor 9
+
+Version 9 of `@capgo/capacitor-sheets` is the Capacitor 9 line. The library itself is web only (custom elements plus framework bindings), so it has no native code and no Capacitor peer dependency: the same API works in a Capacitor 9 app, and the 9.x releases are tested against the Capacitor 9 demo app in this repo.
+
+Migrating an app from Capacitor 8:
+
+- Update the app first with the official guide: [Updating to Capacitor 9](https://capacitorjs.com/docs/next/updating/9-0) (`npx cap migrate`, then review the native projects).
+- Install the 9.x line: `npm install @capgo/capacitor-sheets@^9` (prereleases use the `beta` dist-tag), then `npx cap sync`.
+- No sheet API, attribute or event changes are needed. The package stays ESM only, as in 8.x.
+- Keep `viewport-fit=cover` and the `StatusBar`, `Keyboard` and `SystemBars` settings from [Capacitor Setup](#capacitor-setup) so safe-area and keyboard insets keep reaching the sheet.
+- iOS apps built with the latest Xcode SDK must use the UIScene life cycle that the Capacitor 9 template generates (the demo app uses the SwiftUI entry point). Android apps move to compileSdk/targetSdk 37 and minSdk 26.
 
 ## Capacitor Setup
 
