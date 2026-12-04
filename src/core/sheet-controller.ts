@@ -1522,8 +1522,11 @@ export class SheetController {
       });
       // Hiding a classic (non-overlay) scrollbar would widen the page and shift it sideways
       // under the backdrop; keep its gutter reserved while the page is locked.
+      // A page that already reserves its gutter (e.g. `stable both-edges`) keeps its own setting.
       const scrollbarWidth = (doc.defaultView?.innerWidth ?? 0) - documentElement.clientWidth;
-      if (documentElement.clientWidth > 0 && scrollbarWidth > 0) {
+      const existingGutter = doc.defaultView?.getComputedStyle(documentElement).getPropertyValue('scrollbar-gutter');
+      const reservesGutter = Boolean(existingGutter && existingGutter.trim() !== 'auto');
+      if (!reservesGutter && documentElement.clientWidth > 0 && scrollbarWidth > 0) {
         documentElement.style.setProperty('scrollbar-gutter', 'stable');
       }
     }

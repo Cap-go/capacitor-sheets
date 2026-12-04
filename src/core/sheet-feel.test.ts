@@ -452,6 +452,27 @@ describe('page lock', () => {
   });
 });
 
+describe('page lock with an existing gutter', () => {
+  it('keeps a page-defined two-sided scrollbar gutter', async () => {
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1_009 });
+    vi.stubGlobal('innerWidth', 1_024);
+    const style = document.createElement('style');
+    style.textContent = 'html { scrollbar-gutter: stable both-edges; }';
+    document.head.append(style);
+    const sheet = mountSheet('gutter-both');
+
+    await sheet.present({ animation: { skip: true } });
+    // No inline override: the stylesheet's `stable both-edges` stays in effect.
+    expect(document.documentElement.style.getPropertyValue('scrollbar-gutter')).toBe('');
+    expect(getComputedStyle(document.documentElement).getPropertyValue('scrollbar-gutter')).toBe('stable both-edges');
+
+    await sheet.dismiss({ animation: { skip: true } });
+    expect(document.documentElement.style.getPropertyValue('scrollbar-gutter')).toBe('');
+    style.remove();
+    Reflect.deleteProperty(document.documentElement, 'clientWidth');
+  });
+});
+
 describe('structural CSS polish', () => {
   it('promotes outlets only while a sheet moves', () => {
     expect(CAP_SHEETS_CSS).not.toMatch(/cap-sheet-outlet \{[^}]*will-change/);
