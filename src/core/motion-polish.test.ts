@@ -308,6 +308,62 @@ describe('reduced motion', () => {
     expect(presentedChanges.filter((value) => value)).toHaveLength(1);
   });
 
+  it('keeps the entrance resumable after a detent snap made during its fade', async () => {
+    mockReducedMotion(true);
+    const sheet = document.createElement('cap-sheet') as CapSheet;
+    sheet.setAttribute('content-placement', 'bottom');
+    sheet.setAttribute('detents', '200px 400px');
+    sheet.innerHTML = `
+      <cap-sheet-view>
+        <cap-sheet-backdrop></cap-sheet-backdrop>
+        <cap-sheet-content style="height: 400px"><cap-sheet-handle></cap-sheet-handle></cap-sheet-content>
+      </cap-sheet-view>
+    `;
+    document.body.append(sheet);
+    const rect = (y: number, height: number): DOMRect =>
+      ({ x: 0, y, width: 390, height, top: y, left: 0, right: 390, bottom: y + height, toJSON: () => ({}) }) as DOMRect;
+    vi.spyOn(sheet.querySelector('cap-sheet-view')!, 'getBoundingClientRect').mockReturnValue(rect(0, 844));
+    vi.spyOn(sheet.querySelector('cap-sheet-content')!, 'getBoundingClientRect').mockReturnValue(rect(444, 400));
+
+    const pending: (() => void)[] = [];
+    for (const selector of ['cap-sheet-content', 'cap-sheet-backdrop']) {
+      Object.defineProperty(sheet.querySelector(selector) as HTMLElement, 'animate', {
+        configurable: true,
+        value: () => {
+          let resolve: () => void = () => undefined;
+          const finished = new Promise<void>((done) => (resolve = done));
+          pending.push(() => resolve());
+          return { finished, cancel: () => resolve() } as unknown as Animation;
+        },
+      });
+    }
+    sheet.controller.connect();
+
+    const presentedChanges: boolean[] = [];
+    sheet.addEventListener('cap-sheet-presented-change', (event) => {
+      presentedChanges.push((event as CustomEvent<{ presented: boolean }>).detail.presented);
+    });
+
+    let presentResolved = false;
+    const presenting = sheet.present({ detent: 1 }).then(() => (presentResolved = true));
+    await sheet.stepTo(2);
+
+    // A tap (no drag) cancels the entrance fade on pointerdown and must resume it on pointerup.
+    const handle = sheet.querySelector('cap-sheet-handle')!;
+    handle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: 195, clientY: 600 }));
+    await Promise.resolve();
+    await Promise.resolve();
+    handle.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, clientX: 195, clientY: 601 }));
+
+    for (let i = 0; i < 5 && !presentResolved; i++) {
+      pending.splice(0).forEach((release) => release());
+      await new Promise((done) => setTimeout(done, 0));
+    }
+    await presenting;
+    expect(presentedChanges).toEqual([true]);
+    expect(sheet.controller.getTravelEvent().activeDetent).toBe(2);
+  });
+
   it('still snaps when skip is forced', async () => {
     mockReducedMotion(true);
     const sheet = mountSheet();

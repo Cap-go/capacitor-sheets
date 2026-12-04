@@ -340,6 +340,8 @@ export class SheetController {
   /** Bumped by present() and dismiss(); a settle only completes for the presentation that started it. */
   private presentationEpoch = 0;
   private pendingSettle: SettleMotion | null = null;
+  /** Settles whose animation is still running (a detent snap can finish inside an entrance fade). */
+  private readonly inFlightSettles = new Set<SettleMotion>();
   /** Entering completion deferred by a drag that interrupted present(); runs once the sheet settles. */
   private deferredEnteringComplete: (() => void) | null = null;
   /** Resolves the in-flight present() after entering lifecycle completes or is abandoned. */
@@ -797,11 +799,18 @@ export class SheetController {
 
   private async runSettleMotion(motion: SettleMotion): Promise<boolean> {
     this.setStatus(motion.status);
+    const outer = this.pendingSettle;
     this.pendingSettle = motion;
+    this.inFlightSettles.add(motion);
     const epoch = this.presentationEpoch;
     const finished = await this.animateTo(this.detentOffsetsPx[this.activeDetent] || 0, motion.animation);
+    this.inFlightSettles.delete(motion);
     if (!finished) return false;
-    if (this.pendingSettle === motion) this.pendingSettle = null;
+    if (this.pendingSettle === motion) {
+      // A snap that finished inside a still-running settle (e.g. stepTo() during a reduced-motion
+      // entrance fade) hands ownership back, so a tap that cancels that fade can still resume it.
+      this.pendingSettle = outer && outer !== motion && this.inFlightSettles.has(outer) ? outer : null;
+    }
     // Dismissed (and possibly re-presented) while settling: a newer lifecycle owns the sheet,
     // so drop this completion (no presented-change, focus move, or idle status from it).
     // Detent steps keep the epoch, so they still complete.
