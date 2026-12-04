@@ -1302,7 +1302,13 @@ export class SheetController {
           const position = axis === 'y' ? element.scrollTop : element.scrollLeft;
           const max =
             axis === 'y' ? element.scrollHeight - element.clientHeight : element.scrollWidth - element.clientWidth;
-          if (max > 1 && (delta > 0 ? position < max - 1 : position > 1)) return true;
+          if (max > 1) {
+            if (delta > 0 ? position < max - 1 : position > 1) return true;
+            // At its edge, a container with overscroll-behavior contain/none does not chain the
+            // scroll to its ancestors, so the sheet takes the input instead of nothing moving.
+            const overscroll = axis === 'y' ? style?.overscrollBehaviorY : style?.overscrollBehaviorX;
+            if (overscroll === 'contain' || overscroll === 'none') return false;
+          }
         }
       }
       if (element === content) break;
@@ -1857,18 +1863,20 @@ export class SheetController {
   }
 
   private isFrontmostPresented(): boolean {
-    const order = presentedOrder.get(this.root.ownerDocument) || [];
-    let front: SheetController | null = null;
-    for (const controller of order) {
-      if (!controller.presented || !controller.connected) continue;
-      // Within one stack the z-index follows registration order (see updateStack()), so the
-      // visually frontmost member wins there regardless of which one was presented last.
-      if (front?.stackId && front.stackId === controller.stackId) {
-        if (controller.getStackZIndex() > front.getStackZIndex()) front = controller;
-      } else {
-        front = controller;
-      }
-    }
+    const order = (presentedOrder.get(this.root.ownerDocument) || []).filter(
+      (controller) => controller.presented && controller.connected,
+    );
+    // Within one stack the z-index follows registration order (see updateStack()), so a member
+    // covered by a higher presented member of its stack never owns the keyboard, whatever the
+    // presentation order. Among the remaining sheets the most recently presented one wins.
+    const eligible = order.filter(
+      (controller) =>
+        !controller.stackId ||
+        !order.some(
+          (other) => other.stackId === controller.stackId && other.getStackZIndex() > controller.getStackZIndex(),
+        ),
+    );
+    const front = eligible.at(-1);
     return !front || front === this;
   }
 

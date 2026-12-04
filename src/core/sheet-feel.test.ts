@@ -231,6 +231,35 @@ describe('wheel and trackpad', () => {
     expect(internals(sheet).currentOffsetPx).toBe(before);
   });
 
+  it('lets the sheet take the wheel when an inner area at its edge contains overscroll', async () => {
+    vi.useFakeTimers();
+    const sheet = mountSheet(
+      'wheel-contain',
+      document.body,
+      '<cap-scroll style="overscroll-behavior: contain"><cap-scroll-content>x</cap-scroll-content></cap-scroll>',
+    );
+    await sheet.present({ detent: 1, animation: { skip: true } });
+    const content = sheet.querySelector('cap-sheet-content') as HTMLElement;
+    const scroll = sheet.querySelector('cap-scroll') as HTMLElement;
+    for (const [element, height] of [
+      [content, 800],
+      [scroll, 200],
+    ] as const) {
+      Object.defineProperty(element, 'scrollHeight', { configurable: true, value: height * 2 });
+      Object.defineProperty(element, 'clientHeight', { configurable: true, value: height });
+    }
+    // The inner area is at its top; the content around it could still scroll up.
+    scroll.scrollTop = 0;
+    content.scrollTop = 100;
+    const before = internals(sheet).currentOffsetPx;
+
+    const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -30 });
+    scroll.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(internals(sheet).currentOffsetPx).not.toBe(before);
+    vi.useRealTimers();
+  });
+
   it('moves the sheet like scrolled content once nothing inside can scroll', async () => {
     vi.useFakeTimers();
     const sheet = mountSheet('wheel-direction');
@@ -296,6 +325,24 @@ describe('keyboard and accessibility', () => {
     await Promise.resolve();
     expect(front.controller.presented).toBe(false);
     expect(rear.controller.presented).toBe(true);
+  });
+
+  it('never gives Escape to a stack member covered by a higher member, even with another sheet between', async () => {
+    const stack = document.createElement('cap-sheet-stack');
+    stack.id = 'mixed-stack';
+    document.body.append(stack);
+    const lower = mountSheet('mixed-lower', stack);
+    const upper = mountSheet('mixed-upper', stack);
+    const other = mountSheet('mixed-other');
+    await upper.present({ animation: { skip: true } });
+    await other.present({ animation: { skip: true } });
+    await lower.present({ animation: { skip: true } });
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    expect(lower.controller.presented).toBe(true);
+    expect(upper.controller.presented).toBe(true);
+    expect(other.controller.presented).toBe(false);
   });
 
   it('leaves an Escape already handled inside the sheet alone', async () => {
