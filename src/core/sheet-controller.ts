@@ -612,6 +612,8 @@ export class SheetController {
     this.updateDomState(false);
     this.addGlobalListeners();
     this.registerStack();
+    // A sheet that starts (or reconnects) presented owns Escape/Tab like one opened by present().
+    if (nextPresented) this.trackPresentedOrder(true);
   }
 
   /** Disconnect listeners and restore outside DOM state. */
@@ -697,6 +699,9 @@ export class SheetController {
   registerOutlet(element: HTMLElement): void {
     this.parts.outlets.add(element);
     this.updateOutletProgress();
+    // Give the new outlet the current stacking state even when the depth itself is unchanged.
+    this.appliedStackDepth = null;
+    this.updateStack();
   }
 
   /** Unregister an outlet. */
@@ -1226,15 +1231,17 @@ export class SheetController {
       // Pick among the detents ahead of the current position in the fling direction (not
       // relative to the detent the drag started from, which could send the sheet backwards),
       // using where the release momentum would carry the sheet.
-      const current = Math.abs(offsetPx);
+      // Signed travel toward dismissal, so an overshoot past the open end stays negative.
+      const current = offsetPx * sign;
       const projected = current + fling * Math.abs(velocity) * flingProjection;
       let best = fling > 0 ? minIndex : lastIndex;
       let bestDistance = Number.POSITIVE_INFINITY;
       this.detentOffsetsPx.forEach((offset, index) => {
         if (index < minIndex) return;
-        const distanceAhead = (Math.abs(offset) - current) * fling;
+        const position = offset * sign;
+        const distanceAhead = (position - current) * fling;
         if (distanceAhead <= 1) return;
-        const distance = Math.abs(Math.abs(offset) - projected);
+        const distance = Math.abs(position - projected);
         if (distance < bestDistance) {
           best = index;
           bestDistance = distance;
@@ -1851,7 +1858,17 @@ export class SheetController {
 
   private isFrontmostPresented(): boolean {
     const order = presentedOrder.get(this.root.ownerDocument) || [];
-    const front = order.filter((controller) => controller.presented && controller.connected).at(-1);
+    let front: SheetController | null = null;
+    for (const controller of order) {
+      if (!controller.presented || !controller.connected) continue;
+      // Within one stack the z-index follows registration order (see updateStack()), so the
+      // visually frontmost member wins there regardless of which one was presented last.
+      if (front?.stackId && front.stackId === controller.stackId) {
+        if (controller.getStackZIndex() > front.getStackZIndex()) front = controller;
+      } else {
+        front = controller;
+      }
+    }
     return !front || front === this;
   }
 

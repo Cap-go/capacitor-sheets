@@ -143,6 +143,11 @@ describe('drag feel', () => {
   it('shortens the settle after a fast release so the sheet keeps the finger speed', async () => {
     const sheet = mountSheet('momentum');
     await sheet.present({ animation: { skip: true } });
+    const controller = internals(sheet);
+    // jsdom cannot measure CSS lengths: pin real detents and keep pointerdown from re-measuring.
+    vi.spyOn(sheet.controller, 'remeasure').mockImplementation(() => undefined);
+    controller.detentOffsetsPx = [800, 400, 0];
+    controller.hiddenOffsetPx = 800;
     const calls = recordAnimationOptions(sheet);
     const handle = sheet.querySelector('cap-sheet-handle')!;
     let now = 1_000;
@@ -150,19 +155,59 @@ describe('drag feel', () => {
     const fire = (type: string, clientY: number): void => {
       handle.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, clientY }));
     };
+    /** Drag from the current position to `settleY - 40` slowly, then cover the last 40px at `speed` px/ms. */
+    const drag = (lastStep: number): void => {
+      fire('pointerdown', 100);
+      now += 200;
+      fire('pointermove', 440);
+      for (let step = 1; step <= 4; step += 1) {
+        now += 10;
+        fire('pointermove', 440 + step * lastStep);
+      }
+      fire('pointerup', 440 + 4 * lastStep);
+    };
+    const startFullyOpen = (): void => {
+      controller.applyOffset(0, 'idle');
+      sheet.controller.activeDetent = 2;
+    };
 
-    // Fast downward flick of 100px in 40ms (2500 px/s) from fully open.
+    // Slow release (100 px/s) near the middle detent: nearest snap with the default stepping duration.
+    startFullyOpen();
+    drag(1);
+    await Promise.resolve();
+    expect(sheet.controller.activeDetent).toBe(1);
+    expect(calls.at(-1)?.duration).toBe(420);
+
+    // Same spot, released at 1000 px/s, 20px short of the middle detent: settle shortened to the floor.
+    startFullyOpen();
+    drag(10);
+    await Promise.resolve();
+    expect(sheet.controller.activeDetent).toBe(1);
+    expect(calls.at(-1)?.duration).toBe(180);
+
+    // Fast flick (7500 px/s) from the middle detent toward dismissal: the 300ms exit is shortened too.
+    controller.applyOffset(400, 'idle');
+    sheet.controller.activeDetent = 1;
     fire('pointerdown', 100);
+    now += 50;
+    fire('pointermove', 110);
     for (let step = 1; step <= 4; step += 1) {
       now += 10;
-      fire('pointermove', 100 + step * 25);
+      fire('pointermove', 110 + step * 75);
     }
-    fire('pointerup', 200);
+    fire('pointerup', 410);
     await Promise.resolve();
+    expect(sheet.controller.presented).toBe(false);
+    expect(calls.at(-1)?.duration).toBe(180);
+  });
 
-    expect(calls).toHaveLength(1);
-    expect(calls[0].duration).toBeLessThan(420);
-    expect(calls[0].duration).toBeGreaterThanOrEqual(180);
+  it('keeps the sign of an overshoot when choosing a fling target', async () => {
+    const sheet = mountSheet('signed-fling');
+    await sheet.present({ animation: { skip: true } });
+    const controller = internals(sheet);
+    controller.detentOffsetsPx = [800, 400, 0];
+    // Released 10px past the open end while moving down: fully open is still ahead and nearest.
+    expect(controller.nearestDetentForOffset(-10, 900)).toBe(2);
   });
 });
 
@@ -221,6 +266,38 @@ describe('keyboard and accessibility', () => {
     expect(first.controller.presented).toBe(false);
   });
 
+  it('gives Escape to a sheet that mounts already presented above another one', async () => {
+    const first = mountSheet('opened-first');
+    await first.present({ animation: { skip: true } });
+    const second = document.createElement('cap-sheet') as CapSheet;
+    second.id = 'mounted-presented';
+    second.setAttribute('default-presented', '');
+    second.innerHTML = '<cap-sheet-view><cap-sheet-content><button>ok</button></cap-sheet-content></cap-sheet-view>';
+    document.body.append(second);
+    expect(second.controller.presented).toBe(true);
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    expect(second.controller.presented).toBe(false);
+    expect(first.controller.presented).toBe(true);
+  });
+
+  it('gives Escape to the visually front sheet of a stack, whatever the presentation order', async () => {
+    const stack = document.createElement('cap-sheet-stack');
+    stack.id = 'key-stack';
+    document.body.append(stack);
+    const rear = mountSheet('rear', stack);
+    const front = mountSheet('front-key', stack);
+    // The front (higher z-index) member opens first, the rear one second.
+    await front.present({ animation: { skip: true } });
+    await rear.present({ animation: { skip: true } });
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    expect(front.controller.presented).toBe(false);
+    expect(rear.controller.presented).toBe(true);
+  });
+
   it('leaves an Escape already handled inside the sheet alone', async () => {
     const sheet = mountSheet('handled');
     await sheet.present({ animation: { skip: true } });
@@ -272,6 +349,31 @@ describe('stacking', () => {
   });
 });
 
+describe('stacking outlets', () => {
+  it('applies the current stacking animation to an outlet registered later', async () => {
+    const stack = document.createElement('cap-sheet-stack');
+    stack.id = 'outlet-stack';
+    document.body.append(stack);
+    const below = mountSheet('outlet-below', stack);
+    const front = mountSheet('outlet-front', stack);
+    await below.present({ animation: { skip: true } });
+    await front.present({ animation: { skip: true } });
+    const controller = internals(front);
+    controller.detentOffsetsPx = [800, 400, 0];
+    controller.hiddenOffsetPx = 800;
+    controller.applyOffset(0, 'idle');
+
+    const outlet = document.createElement('cap-sheet-outlet') as HTMLElement & {
+      stackingAnimation?: Record<string, [number, number]>;
+    };
+    outlet.setAttribute('for', 'outlet-below');
+    outlet.stackingAnimation = { '--stacked': [0, 4] };
+    document.body.append(outlet);
+    // Depth 1 of 4: a quarter of the way.
+    expect(outlet.style.getPropertyValue('--stacked')).toBe('1');
+  });
+});
+
 describe('page lock', () => {
   it('reserves the scrollbar gutter so the page does not shift when locked', async () => {
     Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1_009 });
@@ -295,7 +397,7 @@ describe('structural CSS polish', () => {
 
   it('replaces the tap highlight with a press state on triggers and the handle', () => {
     expect(CAP_SHEETS_CSS).toMatch(/cap-sheet-trigger \{[^}]*-webkit-tap-highlight-color: transparent/);
-    expect(CAP_SHEETS_CSS).toMatch(/:where\(cap-sheet-trigger\):active \{[^}]*opacity/);
+    expect(CAP_SHEETS_CSS).toMatch(/:where\(cap-sheet-trigger:active\) \{[^}]*opacity/);
     expect(CAP_SHEETS_CSS).toMatch(/cap-sheet-handle:active::before/);
   });
 });

@@ -226,7 +226,7 @@ cap-sheet-trigger {
   transition: opacity 160ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-:where(cap-sheet-trigger):active {
+:where(cap-sheet-trigger:active) {
   opacity: 0.7;
   transition-duration: 0ms;
 }
