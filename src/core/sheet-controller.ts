@@ -337,6 +337,8 @@ export class SheetController {
   private activeMotion: { cancel: () => void } | null = null;
   /** Bumped by every animateTo() call; a reduced-motion fade only applies its target if still current. */
   private motionGeneration = 0;
+  /** Bumped by present() and dismiss(); a settle only completes for the presentation that started it. */
+  private presentationEpoch = 0;
   private pendingSettle: SettleMotion | null = null;
   /** Entering completion deferred by a drag that interrupted present(); runs once the sheet settles. */
   private deferredEnteringComplete: (() => void) | null = null;
@@ -655,6 +657,7 @@ export class SheetController {
     // A dismissal may still be animating; stop it so its completion cannot hide the sheet
     // we are about to present.
     this.cancelActiveMotion();
+    this.presentationEpoch += 1;
     this.previousFocus = this.root.ownerDocument.activeElement;
     this.presented = true;
     this.abandonDeferredEntering();
@@ -703,6 +706,7 @@ export class SheetController {
 
     this.remeasure();
     const previous = this.activeDetent;
+    this.presentationEpoch += 1;
     this.presented = false;
     this.activeDetent = 0;
     this.pendingSettle = null;
@@ -794,12 +798,14 @@ export class SheetController {
   private async runSettleMotion(motion: SettleMotion): Promise<boolean> {
     this.setStatus(motion.status);
     this.pendingSettle = motion;
+    const epoch = this.presentationEpoch;
     const finished = await this.animateTo(this.detentOffsetsPx[this.activeDetent] || 0, motion.animation);
     if (!finished) return false;
     if (this.pendingSettle === motion) this.pendingSettle = null;
-    // Dismissed while settling: dismiss() owns the lifecycle now, so drop this completion
-    // (no presented-change, focus move, or idle status for a closing sheet).
-    if (!this.presented) return true;
+    // Dismissed (and possibly re-presented) while settling: a newer lifecycle owns the sheet,
+    // so drop this completion (no presented-change, focus move, or idle status from it).
+    // Detent steps keep the epoch, so they still complete.
+    if (!this.presented || epoch !== this.presentationEpoch) return true;
     motion.complete();
     return true;
   }

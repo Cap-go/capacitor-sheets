@@ -269,6 +269,45 @@ describe('reduced motion', () => {
     expect(view.dataset.presented).toBe('false');
   });
 
+  it('does not complete a stale entrance against a later presentation', async () => {
+    mockReducedMotion(true);
+    const sheet = mountSheet();
+    const pending: (() => void)[] = [];
+    for (const selector of ['cap-sheet-content', 'cap-sheet-backdrop']) {
+      Object.defineProperty(sheet.querySelector(selector) as HTMLElement, 'animate', {
+        configurable: true,
+        value: () => {
+          let resolve: () => void = () => undefined;
+          const finished = new Promise<void>((done) => (resolve = done));
+          pending.push(() => resolve());
+          return { finished, cancel: () => resolve() } as unknown as Animation;
+        },
+      });
+    }
+    sheet.controller.connect();
+
+    const presentedChanges: boolean[] = [];
+    sheet.addEventListener('cap-sheet-presented-change', (event) => {
+      presentedChanges.push((event as CustomEvent<{ presented: boolean }>).detail.presented);
+    });
+
+    const first = sheet.present();
+    const firstEntrance = pending.splice(0);
+    void sheet.dismiss();
+    const second = sheet.present();
+    const secondEntrance = pending.splice(0);
+
+    // The first entrance finishes while the second is still running.
+    firstEntrance.forEach((release) => release());
+    await first;
+    expect(presentedChanges).not.toContain(true);
+    expect(sheet.controller.getTravelEvent().status).toBe('entering');
+
+    secondEntrance.forEach((release) => release());
+    await second;
+    expect(presentedChanges.filter((value) => value)).toHaveLength(1);
+  });
+
   it('still snaps when skip is forced', async () => {
     mockReducedMotion(true);
     const sheet = mountSheet();
