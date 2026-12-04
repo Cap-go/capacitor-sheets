@@ -184,6 +184,7 @@ cap-sheet-handle {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 cap-sheet-handle::before {
@@ -194,10 +195,21 @@ cap-sheet-handle::before {
   border-radius: 999em;
   background: var(--cap-sheet-handle-color);
   opacity: 0.65;
+  transition:
+    opacity 160ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 cap-sheet-handle:active {
   cursor: grabbing;
+}
+
+/* Press and drag feedback: the grabber firms up and widens slightly under the finger. */
+cap-sheet-handle:active::before,
+cap-sheet-view[data-status="dragging"] cap-sheet-handle::before {
+  opacity: 1;
+  transform: scaleX(1.12);
+  transition-duration: 80ms;
 }
 
 cap-sheet-trigger {
@@ -206,6 +218,17 @@ cap-sheet-trigger {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Default press state replacing the tap highlight. Zero specificity, so any app style wins. */
+:where(cap-sheet-trigger) {
+  transition: opacity 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+:where(cap-sheet-trigger):active {
+  opacity: 0.7;
+  transition-duration: 0ms;
 }
 
 cap-sheet-title,
@@ -216,7 +239,17 @@ cap-sheet-description {
 cap-sheet-outlet {
   display: block;
   transform-origin: center;
-  will-change: transform, opacity, filter;
+}
+
+/*
+ * Promote outlets only while a sheet is moving. A permanent will-change keeps a full-page layer
+ * alive and turns the outlet into the containing block of its position: fixed descendants.
+ */
+cap-sheet-outlet[data-sheet-status="entering"],
+cap-sheet-outlet[data-sheet-status="exiting"],
+cap-sheet-outlet[data-sheet-status="dragging"],
+cap-sheet-outlet[data-sheet-status="settling"] {
+  will-change: transform, opacity;
 }
 
 cap-scroll {
@@ -230,6 +263,11 @@ cap-scroll {
 @media (prefers-reduced-motion: reduce) {
   cap-scroll {
     scroll-behavior: auto;
+  }
+
+  cap-sheet-handle:active::before,
+  cap-sheet-view[data-status="dragging"] cap-sheet-handle::before {
+    transform: none;
   }
 }
 

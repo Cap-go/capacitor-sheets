@@ -227,6 +227,28 @@ Create the Capgo app once before the first upload. GitHub Actions also include a
 - **Theme color dimming** for Capacitor WebViews and mobile browsers.
 - **Modern CSS defaults** authored with `em`-based sizing, with no design-system lock-in.
 
+## Motion and Gestures
+
+Defaults, all overridable through `enteringAnimationSettings`, `exitingAnimationSettings`, `steppingAnimationSettings`, or the `animation` option of `present()`, `dismiss()`, and `stepTo()`:
+
+| Preset             | Enter / step | Exit  | Easing                           |
+| ------------------ | ------------ | ----- | -------------------------------- |
+| `smooth` (default) | 420ms        | 300ms | `cubic-bezier(0.22, 1, 0.36, 1)` |
+| `gentle`           | 520ms        | 380ms | `cubic-bezier(0.16, 1, 0.3, 1)`  |
+| `snappy`           | 260ms        | 200ms | `cubic-bezier(0.2, 0, 0, 1)`     |
+
+- Exits are shorter than entrances so a dismissed sheet gets out of the way. An explicit `duration` always wins.
+- With `prefers-reduced-motion: reduce` (and `skip: 'auto'`), presenting and dismissing become a 180ms fade with no travel.
+- Releasing a drag picks the detent ahead of the release point in the swipe direction when the swipe is fast (above 700 px/s), projecting the momentum to skip detents on strong flicks. Slow releases snap to the nearest detent.
+- After a fast release the settle is shortened (down to 180ms) so the sheet leaves the finger at the speed it was thrown, instead of slowing down abruptly.
+- Dragging past the open end, or below the lowest detent when `swipe-dismissal="false"`, rubber-bands with increasing resistance and never travels more than `4em` past the end.
+- Wheel and trackpad input moves the sheet like scrolled content (scroll down raises the sheet). A scrollable area under the pointer, such as `cap-scroll` or overflowing `cap-sheet-content`, scrolls first; the sheet only travels once it reaches its edge.
+- `--cap-sheet-stack-depth` on each stacked `cap-sheet-content` (and `stackingAnimation` progress) follows the travel of the sheets above it, so a sheet behind can recede while the next one rises, for example `scale: calc(1 - min(var(--cap-sheet-stack-depth), 1) * 0.06)`.
+- Escape and the Tab focus trap only apply to the front-most presented sheet, and Escape is ignored when something inside the sheet already handled it (`event.defaultPrevented`).
+- The `role` set by `sheet-role` lives on `cap-sheet-view`, which also carries `aria-modal`, `aria-labelledby`, and `aria-describedby`.
+- While a modal sheet locks the page, a classic (non-overlay) scrollbar keeps its gutter (`scrollbar-gutter: stable`), so the page does not shift sideways.
+- `cap-sheet-trigger` gets a zero-specificity press state (`opacity: 0.7` while pressed) in place of the tap highlight, and the handle grabber firms up while pressed or dragged. `cap-sheet-outlet` is only promoted with `will-change` while a sheet is moving.
+
 ## Usecase Coverage
 
 | Usecase                      | Capgo Sheets pattern                                                                                      |
