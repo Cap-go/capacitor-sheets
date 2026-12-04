@@ -247,7 +247,7 @@ Defaults, all overridable through `enteringAnimationSettings`, `exitingAnimation
 - Escape and the Tab focus trap only apply to the front-most presented sheet (highest `--cap-sheet-z-index`; for equal values, the view later in the document), and Escape is ignored when something inside the sheet already handled it (`event.defaultPrevented`).
 - The `role` set by `sheet-role` lives on `cap-sheet-view`, which also carries `aria-modal`, `aria-labelledby`, and `aria-describedby`.
 - While a modal sheet locks the page, a classic (non-overlay) scrollbar keeps its gutter (`scrollbar-gutter: stable`), so the page does not shift sideways.
-- `cap-sheet-trigger` gets a zero-specificity press state (`opacity: 0.7` while pressed) in place of the tap highlight, and the handle grabber firms up while pressed or dragged. `cap-sheet-outlet` is only promoted with `will-change` while a sheet is moving.
+- `cap-sheet-trigger` gets a zero-specificity press state (`opacity: 0.7` while pressed) in place of the tap highlight, and the handle grabber firms up while pressed or dragged. `cap-sheet-outlet` keeps `will-change: transform, opacity` for its whole lifecycle so `position: fixed` descendants (such as `cap-fixed`) never change containing block mid-motion; the old `filter` hint is dropped.
 
 ## Usecase Coverage
 

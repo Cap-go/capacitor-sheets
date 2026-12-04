@@ -517,9 +517,11 @@ describe('page lock with an existing gutter', () => {
 });
 
 describe('structural CSS polish', () => {
-  it('promotes outlets only while a sheet moves', () => {
-    expect(CAP_SHEETS_CSS).not.toMatch(/cap-sheet-outlet \{[^}]*will-change/);
-    expect(CAP_SHEETS_CSS).toMatch(/cap-sheet-outlet\[data-sheet-status="dragging"\][^{]*\{[^}]*will-change/);
+  it('keeps the outlet containing block stable across sheet motion', () => {
+    // Toggling will-change by status would move position: fixed descendants between the viewport
+    // and the outlet as a sheet starts and stops moving.
+    expect(CAP_SHEETS_CSS).toMatch(/cap-sheet-outlet \{[^}]*will-change: transform/);
+    expect(CAP_SHEETS_CSS).not.toMatch(/cap-sheet-outlet\[data-sheet-status="[a-z]+"\][^{]*\{[^}]*will-change/);
   });
 
   it('replaces the tap highlight with a press state on triggers and the handle', () => {

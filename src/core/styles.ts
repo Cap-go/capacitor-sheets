@@ -236,19 +236,14 @@ cap-sheet-description {
   display: block;
 }
 
+/*
+ * Outlets stay promoted for their whole lifecycle. will-change: transform makes the outlet the
+ * containing block of its position: fixed descendants (e.g. cap-fixed), so toggling it during
+ * motion would make those descendants jump when a sheet starts moving and again when it settles.
+ */
 cap-sheet-outlet {
   display: block;
   transform-origin: center;
-}
-
-/*
- * Promote outlets only while a sheet is moving. A permanent will-change keeps a full-page layer
- * alive and turns the outlet into the containing block of its position: fixed descendants.
- */
-cap-sheet-outlet[data-sheet-status="entering"],
-cap-sheet-outlet[data-sheet-status="exiting"],
-cap-sheet-outlet[data-sheet-status="dragging"],
-cap-sheet-outlet[data-sheet-status="settling"] {
   will-change: transform, opacity;
 }
 
