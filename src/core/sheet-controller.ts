@@ -335,6 +335,8 @@ export class SheetController {
   private inertHeldElements = new Set<HTMLElement>();
   private remeasureFrame: number | null = null;
   private activeMotion: { cancel: () => void } | null = null;
+  /** Bumped by every reduced-motion fade or snap; a fade only applies its target if still current. */
+  private fadeGeneration = 0;
   private pendingSettle: SettleMotion | null = null;
   /** Entering completion deferred by a drag that interrupted present(); runs once the sheet settles. */
   private deferredEnteringComplete: (() => void) | null = null;
@@ -1046,6 +1048,7 @@ export class SheetController {
     const entering = this.status === 'entering';
     const exiting = this.status === 'exiting';
 
+    const generation = ++this.fadeGeneration;
     if (!content || (!entering && !exiting)) {
       this.applyOffset(targetOffsetPx, 'idle');
       return true;
@@ -1083,7 +1086,10 @@ export class SheetController {
 
     contentAnimation.cancel();
     backdropAnimation?.cancel();
-    this.activeMotion = null;
+    if (this.activeMotion?.cancel === cancelMotion) this.activeMotion = null;
+    // A newer fade or detent snap ran meanwhile: keep its position, but let this
+    // lifecycle (present/dismiss) finish.
+    if (generation !== this.fadeGeneration) return true;
     this.applyOffset(targetOffsetPx, 'idle');
     return true;
   }
