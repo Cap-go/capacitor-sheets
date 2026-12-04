@@ -1870,22 +1870,35 @@ export class SheetController {
     presentedOrder.set(doc, order);
   }
 
+  /**
+   * True when this sheet is the visually front-most presented sheet, which owns Escape and the
+   * Tab trap. Front-most follows paint order: the highest `--cap-sheet-z-index` set by
+   * updateStack() (registration order inside a stack, 1000 for unstacked sheets), and for equal
+   * z-indexes the view that comes later in the document, as it paints on top. Presentation order
+   * only breaks ties the DOM cannot (a sheet without a view).
+   */
   private isFrontmostPresented(): boolean {
     const order = (presentedOrder.get(this.root.ownerDocument) || []).filter(
       (controller) => controller.presented && controller.connected,
     );
-    // Within one stack the z-index follows registration order (see updateStack()), so a member
-    // covered by a higher presented member of its stack never owns the keyboard, whatever the
-    // presentation order. Among the remaining sheets the most recently presented one wins.
-    const eligible = order.filter(
-      (controller) =>
-        !controller.stackId ||
-        !order.some(
-          (other) => other.stackId === controller.stackId && other.getStackZIndex() > controller.getStackZIndex(),
-        ),
-    );
-    const front = eligible.at(-1);
+    let front: SheetController | null = null;
+    for (const controller of order) {
+      if (!front) {
+        front = controller;
+        continue;
+      }
+      const zDelta = controller.getStackZIndex() - front.getStackZIndex();
+      if (zDelta > 0 || (zDelta === 0 && controller.paintsAfter(front))) front = controller;
+    }
     return !front || front === this;
+  }
+
+  /** For equal z-indexes: true when this view follows `other`'s view in the document. */
+  private paintsAfter(other: SheetController): boolean {
+    const view = this.parts.view;
+    const otherView = other.parts.view;
+    if (!view || !otherView || view === otherView) return true;
+    return Boolean(otherView.compareDocumentPosition(view) & Node.DOCUMENT_POSITION_FOLLOWING);
   }
 
   private readBackdropTokens(): void {

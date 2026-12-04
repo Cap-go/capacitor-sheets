@@ -327,7 +327,7 @@ describe('keyboard and accessibility', () => {
     expect(rear.controller.presented).toBe(true);
   });
 
-  it('never gives Escape to a stack member covered by a higher member, even with another sheet between', async () => {
+  it('gives Escape to the sheet on top in a mixed stack, whatever the presentation order', async () => {
     const stack = document.createElement('cap-sheet-stack');
     stack.id = 'mixed-stack';
     document.body.append(stack);
@@ -337,12 +337,35 @@ describe('keyboard and accessibility', () => {
     await upper.present({ animation: { skip: true } });
     await other.present({ animation: { skip: true } });
     await lower.present({ animation: { skip: true } });
+    const zIndex = (sheet: CapSheet): number =>
+      Number(sheet.querySelector('cap-sheet-view')!.style.getPropertyValue('--cap-sheet-z-index'));
+    // upper renders above both the unstacked sheet and its own lower stack member.
+    expect(zIndex(upper)).toBeGreaterThan(zIndex(other));
+    expect(zIndex(upper)).toBeGreaterThan(zIndex(lower));
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     await Promise.resolve();
+    expect(upper.controller.presented).toBe(false);
+    expect(other.controller.presented).toBe(true);
     expect(lower.controller.presented).toBe(true);
-    expect(upper.controller.presented).toBe(true);
+
+    // lower and other share z-index 1000: the view later in the document paints on top.
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await Promise.resolve();
     expect(other.controller.presented).toBe(false);
+    expect(lower.controller.presented).toBe(true);
+  });
+
+  it('breaks equal z-index ties by document order, not presentation order', async () => {
+    const back = mountSheet('tie-back');
+    const front = mountSheet('tie-front');
+    await front.present({ animation: { skip: true } });
+    await back.present({ animation: { skip: true } });
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    expect(front.controller.presented).toBe(false);
+    expect(back.controller.presented).toBe(true);
   });
 
   it('keeps native Tab order inside a registered island', async () => {
