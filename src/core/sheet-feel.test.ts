@@ -368,6 +368,26 @@ describe('keyboard and accessibility', () => {
     expect(back.controller.presented).toBe(true);
   });
 
+  it('keeps the sheet on top interactive when a sheet underneath is presented later', async () => {
+    const back = mountSheet('inert-back');
+    const front = mountSheet('inert-front');
+    await front.present({ animation: { skip: true } });
+    await back.present({ animation: { skip: true } });
+
+    // front paints on top (same z-index, later in the document), so it owns Escape and Tab and
+    // must stay interactive; the sheet underneath is the one made inert.
+    expect(front.inert).toBe(false);
+    expect(front.hasAttribute('aria-hidden')).toBe(false);
+    expect(back.inert).toBe(true);
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    expect(front.controller.presented).toBe(false);
+    // Once the front sheet finishes its exit, the sheet underneath becomes the interactive one.
+    await vi.waitFor(() => expect(back.inert).toBe(false));
+    expect(back.hasAttribute('aria-hidden')).toBe(false);
+  });
+
   it('keeps native Tab order inside a registered island', async () => {
     const sheet = mountSheet('island-tab', document.body, '<button id="inside">inside</button>');
     await sheet.present({ animation: { skip: true } });

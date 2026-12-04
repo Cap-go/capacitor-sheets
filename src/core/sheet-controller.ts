@@ -1691,6 +1691,9 @@ export class SheetController {
       this.inertHeldElements.add(child);
       this.applyInertForElement(child, allowed);
     }
+    // A sheet presented later may sit underneath an already presented one (lower z-index or earlier
+    // in paint order). Let the front-most holder decide, so inert ownership matches keyboard ownership.
+    this.reapplyDocumentInert(doc);
   }
 
   private clearInert(): void {
@@ -1731,9 +1734,9 @@ export class SheetController {
     const holders = inertHolders.get(doc);
     if (!holders?.size) return;
 
-    const top = Array.from(holders)
-      .filter((controller) => controller.presented && controller.options.inertOutside !== false)
-      .sort((left, right) => right.getStackZIndex() - left.getStackZIndex())[0];
+    const top = SheetController.frontmostOf(
+      Array.from(holders).filter((controller) => controller.presented && controller.options.inertOutside !== false),
+    );
     if (!top) return;
 
     const allowed = top.getAllowedOutsideElements();
@@ -1881,8 +1884,18 @@ export class SheetController {
     const order = (presentedOrder.get(this.root.ownerDocument) || []).filter(
       (controller) => controller.presented && controller.connected,
     );
+    const front = SheetController.frontmostOf(order);
+    return !front || front === this;
+  }
+
+  /**
+   * The controller that paints on top: highest z-index, then later view in the document. Shared by
+   * keyboard ownership (isFrontmostPresented) and inert ownership (reapplyDocumentInert) so both
+   * always pick the same sheet. `controllers` is in presentation order, which breaks remaining ties.
+   */
+  private static frontmostOf(controllers: SheetController[]): SheetController | null {
     let front: SheetController | null = null;
-    for (const controller of order) {
+    for (const controller of controllers) {
       if (!front) {
         front = controller;
         continue;
@@ -1890,7 +1903,7 @@ export class SheetController {
       const zDelta = controller.getStackZIndex() - front.getStackZIndex();
       if (zDelta > 0 || (zDelta === 0 && controller.paintsAfter(front))) front = controller;
     }
-    return !front || front === this;
+    return front;
   }
 
   /** For equal z-indexes: true when this view follows `other`'s view in the document. */
