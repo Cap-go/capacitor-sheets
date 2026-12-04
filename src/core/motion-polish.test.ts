@@ -1,0 +1,145 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import '../components/index.js';
+import type { CapSheet } from '../components/cap-sheet.js';
+
+import { CAP_SHEETS_CSS } from './styles.js';
+import { createEasingFunction } from './utils.js';
+
+type Keyframes = Keyframe[];
+
+function mountSheet(): CapSheet {
+  const sheet = document.createElement('cap-sheet') as CapSheet;
+  sheet.id = 'polish-sheet';
+  sheet.setAttribute('content-placement', 'bottom');
+  sheet.setAttribute('detents', '400px');
+  sheet.innerHTML = `
+    <cap-sheet-view>
+      <cap-sheet-backdrop></cap-sheet-backdrop>
+      <cap-sheet-content style="height: 400px">
+        <cap-sheet-handle></cap-sheet-handle>
+      </cap-sheet-content>
+    </cap-sheet-view>
+  `;
+  document.body.append(sheet);
+
+  const rect = (y: number, height: number): DOMRect =>
+    ({ x: 0, y, width: 390, height, top: y, left: 0, right: 390, bottom: y + height, toJSON: () => ({}) }) as DOMRect;
+  vi.spyOn(sheet.querySelector('cap-sheet-view')!, 'getBoundingClientRect').mockReturnValue(rect(0, 844));
+  vi.spyOn(sheet.querySelector('cap-sheet-content')!, 'getBoundingClientRect').mockReturnValue(rect(444, 400));
+  return sheet;
+}
+
+function recordAnimations(sheet: CapSheet): Map<string, Keyframes[]> {
+  const calls = new Map<string, Keyframes[]>();
+  for (const selector of ['cap-sheet-content', 'cap-sheet-backdrop']) {
+    const element = sheet.querySelector(selector) as HTMLElement;
+    calls.set(selector, []);
+    Object.defineProperty(element, 'animate', {
+      configurable: true,
+      value: (keyframes: Keyframes) => {
+        calls.get(selector)!.push(keyframes);
+        return { finished: Promise.resolve(), cancel: vi.fn() } as unknown as Animation;
+      },
+    });
+  }
+  return calls;
+}
+
+function mockReducedMotion(reduce: boolean): void {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: reduce && query.includes('prefers-reduced-motion'),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })),
+  );
+}
+
+beforeEach(() => {
+  document.body.innerHTML = '';
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('createEasingFunction', () => {
+  it('keeps the endpoints fixed', () => {
+    const ease = createEasingFunction('cubic-bezier(0.22, 1, 0.36, 1)');
+    expect(ease(0)).toBe(0);
+    expect(ease(1)).toBe(1);
+  });
+
+  it('front-loads progress for an ease-out curve like the WAAPI animation', () => {
+    const ease = createEasingFunction('cubic-bezier(0.22, 1, 0.36, 1)');
+    // The sheet is ~84% of the way there at 30% time; a linear ramp would report 30%.
+    expect(ease(0.3)).toBeGreaterThan(0.75);
+    expect(ease(0.5)).toBeGreaterThan(ease(0.3));
+  });
+
+  it('matches CSS keyword easings', () => {
+    expect(createEasingFunction('ease-out')(0.5)).toBeCloseTo(0.6847, 3);
+    expect(createEasingFunction('ease-in')(0.5)).toBeCloseTo(0.3153, 3);
+    expect(createEasingFunction('linear')(0.42)).toBeCloseTo(0.42, 6);
+  });
+
+  it('falls back to linear for easings it cannot evaluate', () => {
+    expect(createEasingFunction('steps(4, end)')(0.42)).toBeCloseTo(0.42, 6);
+    expect(createEasingFunction('cubic-bezier(nope)')(0.42)).toBeCloseTo(0.42, 6);
+  });
+});
+
+describe('reduced motion', () => {
+  it('fades the sheet in place instead of skipping all feedback', async () => {
+    mockReducedMotion(true);
+    const sheet = mountSheet();
+    const calls = recordAnimations(sheet);
+    sheet.controller.connect();
+
+    await sheet.present();
+
+    const [contentFrames] = calls.get('cap-sheet-content')!;
+    expect(contentFrames).toEqual([{ opacity: 0 }, { opacity: 1 }]);
+    expect(contentFrames.some((frame) => 'transform' in frame)).toBe(false);
+    expect(calls.get('cap-sheet-backdrop')!).toHaveLength(1);
+
+    await sheet.dismiss();
+    const exitFrames = calls.get('cap-sheet-content')![1];
+    expect(exitFrames).toEqual([{ opacity: 1 }, { opacity: 0 }]);
+  });
+
+  it('still snaps when skip is forced', async () => {
+    mockReducedMotion(true);
+    const sheet = mountSheet();
+    const calls = recordAnimations(sheet);
+    sheet.controller.connect();
+
+    await sheet.present({ animation: { skip: true } });
+    expect(calls.get('cap-sheet-content')!).toHaveLength(0);
+  });
+
+  it('keeps the travel animation when reduced motion is off', async () => {
+    mockReducedMotion(false);
+    const sheet = mountSheet();
+    const calls = recordAnimations(sheet);
+    sheet.controller.connect();
+
+    await sheet.present();
+    const [contentFrames] = calls.get('cap-sheet-content')!;
+    expect(contentFrames.every((frame) => typeof frame.transform === 'string')).toBe(true);
+  });
+});
+
+describe('structural CSS', () => {
+  it('stops long-press selection on controls and smooth scrolling under reduced motion', () => {
+    expect(CAP_SHEETS_CSS).toMatch(/cap-sheet-handle \{[^}]*user-select: none/);
+    expect(CAP_SHEETS_CSS).toMatch(/cap-sheet-trigger \{[^}]*touch-action: manipulation/);
+    expect(CAP_SHEETS_CSS).toMatch(
+      /@media \(prefers-reduced-motion: reduce\) \{\s*cap-scroll \{\s*scroll-behavior: auto/,
+    );
+  });
+});

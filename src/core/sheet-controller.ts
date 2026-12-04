@@ -15,6 +15,7 @@ import type {
 } from './types.js';
 import {
   clamp,
+  createEasingFunction,
   createId,
   dispatch,
   getEmPx,
@@ -25,7 +26,7 @@ import {
   parseList,
   parsePlacement,
   parseTracks,
-  shouldSkipMotion,
+  prefersReducedMotion,
   toEm,
   trackForPlacement,
   trackSign,
@@ -940,9 +941,13 @@ export class SheetController {
     const backdrop = this.parts.backdrop;
     const resolved = resolveAnimation(settings);
 
-    if (!content || shouldSkipMotion(resolved.skip)) {
+    if (!content || resolved.skip === true) {
       this.applyOffset(targetOffsetPx, 'idle');
       return true;
+    }
+
+    if (resolved.skip === 'auto' && prefersReducedMotion()) {
+      return this.fadeTo(targetOffsetPx);
     }
 
     const startOffset = this.currentOffsetPx;
@@ -996,10 +1001,13 @@ export class SheetController {
     };
     this.activeMotion = { cancel: cancelMotion };
 
+    // Follow the same curve as the WAAPI animation so outlets, travel events, and theme
+    // dimming stay in sync with the sheet instead of lagging behind on a linear ramp.
+    const ease = createEasingFunction(resolved.easing);
     const tick = (): void => {
       if (cancelled) return;
       const progress = duration === 0 ? 1 : clamp((performance.now() - started) / duration, 0, 1);
-      const offset = startOffset + (targetOffsetPx - startOffset) * progress;
+      const offset = startOffset + (targetOffsetPx - startOffset) * ease(progress);
       this.currentOffsetPx = offset;
       this.applyOutletAnimations(this.getProgressForOffset(offset));
       this.updateThemeDimming(this.getProgressForOffset(offset));
@@ -1016,6 +1024,59 @@ export class SheetController {
 
     cancelAnimationFrame(frame);
     contentAnimation?.cancel();
+    backdropAnimation?.cancel();
+    this.activeMotion = null;
+    this.applyOffset(targetOffsetPx, 'idle');
+    return true;
+  }
+
+  /**
+   * Reduced-motion variant: no travel, only a short opacity fade so the change is still
+   * perceivable. Moving between two visible detents snaps since there is nothing to fade.
+   */
+  private async fadeTo(targetOffsetPx: number): Promise<boolean> {
+    const content = this.parts.content;
+    const backdrop = this.parts.backdrop;
+    // present()/dismiss() set the status before animating; detent steps use 'settling'.
+    const entering = this.status === 'entering';
+    const exiting = this.status === 'exiting';
+
+    if (!content || (!entering && !exiting)) {
+      this.applyOffset(targetOffsetPx, 'idle');
+      return true;
+    }
+
+    if (entering) this.applyOffset(targetOffsetPx, this.status);
+
+    const duration = 180;
+    const easing = 'cubic-bezier(0.23, 1, 0.32, 1)';
+    // After applyOffset() the inline backdrop opacity is the resting value for the target detent
+    // when entering, and the currently visible value when exiting.
+    const backdropOpacity = Number.parseFloat(backdrop?.style.opacity || '0') || 0;
+    const contentAnimation = content.animate([{ opacity: entering ? 0 : 1 }, { opacity: entering ? 1 : 0 }], {
+      duration,
+      easing,
+      fill: 'both',
+    });
+    const backdropAnimation = backdrop?.animate(
+      [{ opacity: entering ? 0 : backdropOpacity }, { opacity: entering ? backdropOpacity : 0 }],
+      { duration, easing, fill: 'both' },
+    );
+
+    let cancelled = false;
+    const cancelMotion = (): void => {
+      if (cancelled) return;
+      cancelled = true;
+      contentAnimation.cancel();
+      backdropAnimation?.cancel();
+      this.activeMotion = null;
+    };
+    this.activeMotion = { cancel: cancelMotion };
+
+    await Promise.allSettled([contentAnimation.finished, backdropAnimation?.finished ?? Promise.resolve()]);
+    if (cancelled) return false;
+
+    contentAnimation.cancel();
     backdropAnimation?.cancel();
     this.activeMotion = null;
     this.applyOffset(targetOffsetPx, 'idle');

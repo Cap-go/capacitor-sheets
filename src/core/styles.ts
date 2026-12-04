@@ -181,6 +181,9 @@ cap-sheet-handle {
   height: 2.25em;
   cursor: grab;
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 cap-sheet-handle::before {
@@ -195,6 +198,14 @@ cap-sheet-handle::before {
 
 cap-sheet-handle:active {
   cursor: grabbing;
+}
+
+cap-sheet-trigger {
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 cap-sheet-title,
@@ -214,6 +225,12 @@ cap-scroll {
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  cap-scroll {
+    scroll-behavior: auto;
+  }
 }
 
 cap-scroll[axis="x"] {
