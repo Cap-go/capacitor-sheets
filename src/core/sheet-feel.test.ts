@@ -345,6 +345,22 @@ describe('keyboard and accessibility', () => {
     expect(other.controller.presented).toBe(false);
   });
 
+  it('keeps native Tab order inside a registered island', async () => {
+    const sheet = mountSheet('island-tab', document.body, '<button id="inside">inside</button>');
+    await sheet.present({ animation: { skip: true } });
+    const island = document.createElement('div');
+    island.innerHTML = '<button id="island-a">a</button><button id="island-b">b</button>';
+    document.body.append(island);
+    sheet.controller.registerIsland(island);
+    const islandButton = island.querySelector('button')!;
+    islandButton.focus();
+
+    const event = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(islandButton);
+  });
+
   it('leaves an Escape already handled inside the sheet alone', async () => {
     const sheet = mountSheet('handled');
     await sheet.present({ animation: { skip: true } });

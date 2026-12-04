@@ -1475,6 +1475,12 @@ export class SheetController {
   private trapFocus(event: KeyboardEvent): void {
     const content = this.parts.content;
     if (!content) return;
+    // Registered islands and external overlays stay interactive outside the sheet: keep native
+    // Tab order inside them instead of pulling focus back into the sheet.
+    const active = this.root.ownerDocument.activeElement;
+    if (active && [...this.parts.islands, ...this.parts.externalOverlays].some((element) => element.contains(active))) {
+      return;
+    }
     const focusable = getFocusable(content);
     if (focusable.length === 0) {
       event.preventDefault();
@@ -1484,7 +1490,6 @@ export class SheetController {
 
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
-    const active = this.root.ownerDocument.activeElement;
     // Focus sits on the content itself or escaped it: bring it back to the matching end.
     if (!active || active === content || !content.contains(active)) {
       event.preventDefault();
