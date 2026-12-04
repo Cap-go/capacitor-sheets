@@ -650,6 +650,9 @@ export class SheetController {
       return;
     }
 
+    // A dismissal may still be animating; stop it so its completion cannot hide the sheet
+    // we are about to present.
+    this.cancelActiveMotion();
     this.previousFocus = this.root.ownerDocument.activeElement;
     this.presented = true;
     this.abandonDeferredEntering();
@@ -705,10 +708,12 @@ export class SheetController {
     this.updateDetentState();
     this.setStatus('exiting');
     dispatch(this.root, 'cap-sheet-dismiss', this.getTravelEvent());
-    await this.animateTo(this.detentOffsetsPx[0] || this.hiddenOffsetPx, {
+    const completed = await this.animateTo(this.detentOffsetsPx[0] || this.hiddenOffsetPx, {
       ...(this.options.exitingAnimationSettings || {}),
       ...(options.animation || {}),
     });
+    // Superseded (e.g. present() during the exit): the newer call owns the DOM state now.
+    if (!completed || this.presented) return;
     this.setStatus('idle');
     this.updateDomState(false);
     this.unlockPage();

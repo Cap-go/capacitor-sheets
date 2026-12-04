@@ -112,6 +112,43 @@ describe('reduced motion', () => {
     expect(exitFrames).toEqual([{ opacity: 1 }, { opacity: 0 }]);
   });
 
+  it('does not let a superseded dismissal fade hide a re-presented sheet', async () => {
+    mockReducedMotion(true);
+    const sheet = mountSheet();
+    // Exit fades stay pending until released; enter fades finish immediately.
+    const pending: (() => void)[] = [];
+    for (const selector of ['cap-sheet-content', 'cap-sheet-backdrop']) {
+      const element = sheet.querySelector(selector) as HTMLElement;
+      Object.defineProperty(element, 'animate', {
+        configurable: true,
+        value: (keyframes: Keyframes) => {
+          const exiting = keyframes[0]?.opacity !== 0;
+          let resolve: () => void = () => undefined;
+          const finished = exiting ? new Promise<void>((done) => (resolve = done)) : Promise.resolve();
+          if (exiting) pending.push(() => resolve());
+          return { finished, cancel: () => resolve() } as unknown as Animation;
+        },
+      });
+    }
+    sheet.controller.connect();
+    await sheet.present();
+
+    const presentedChanges: boolean[] = [];
+    sheet.addEventListener('cap-sheet-presented-change', (event) => {
+      presentedChanges.push((event as CustomEvent<{ presented: boolean }>).detail.presented);
+    });
+
+    const dismissing = sheet.dismiss();
+    await sheet.present();
+    pending.forEach((release) => release());
+    await dismissing;
+
+    const view = sheet.querySelector('cap-sheet-view') as HTMLElement;
+    expect(view.hidden).toBe(false);
+    expect(view.dataset.presented).toBe('true');
+    expect(presentedChanges).not.toContain(false);
+  });
+
   it('still snaps when skip is forced', async () => {
     mockReducedMotion(true);
     const sheet = mountSheet();
