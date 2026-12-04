@@ -15,6 +15,7 @@ import type {
 } from './types.js';
 import {
   clamp,
+  createEasingFunction,
   createId,
   dispatch,
   getEmPx,
@@ -25,7 +26,7 @@ import {
   parseList,
   parsePlacement,
   parseTracks,
-  shouldSkipMotion,
+  prefersReducedMotion,
   toEm,
   trackForPlacement,
   trackSign,
@@ -334,7 +335,13 @@ export class SheetController {
   private inertHeldElements = new Set<HTMLElement>();
   private remeasureFrame: number | null = null;
   private activeMotion: { cancel: () => void } | null = null;
+  /** Bumped by every animateTo() call; a reduced-motion fade only applies its target if still current. */
+  private motionGeneration = 0;
+  /** Bumped by present() and dismiss(); a settle only completes for the presentation that started it. */
+  private presentationEpoch = 0;
   private pendingSettle: SettleMotion | null = null;
+  /** Settles whose animation is still running (a detent snap can finish inside an entrance fade). */
+  private readonly inFlightSettles = new Set<SettleMotion>();
   /** Entering completion deferred by a drag that interrupted present(); runs once the sheet settles. */
   private deferredEnteringComplete: (() => void) | null = null;
   /** Resolves the in-flight present() after entering lifecycle completes or is abandoned. */
@@ -649,6 +656,10 @@ export class SheetController {
       return;
     }
 
+    // A dismissal may still be animating; stop it so its completion cannot hide the sheet
+    // we are about to present.
+    this.cancelActiveMotion();
+    this.presentationEpoch += 1;
     this.previousFocus = this.root.ownerDocument.activeElement;
     this.presented = true;
     this.abandonDeferredEntering();
@@ -697,6 +708,7 @@ export class SheetController {
 
     this.remeasure();
     const previous = this.activeDetent;
+    this.presentationEpoch += 1;
     this.presented = false;
     this.activeDetent = 0;
     this.pendingSettle = null;
@@ -704,10 +716,12 @@ export class SheetController {
     this.updateDetentState();
     this.setStatus('exiting');
     dispatch(this.root, 'cap-sheet-dismiss', this.getTravelEvent());
-    await this.animateTo(this.detentOffsetsPx[0] || this.hiddenOffsetPx, {
+    const completed = await this.animateTo(this.detentOffsetsPx[0] || this.hiddenOffsetPx, {
       ...(this.options.exitingAnimationSettings || {}),
       ...(options.animation || {}),
     });
+    // Superseded (e.g. present() during the exit): the newer call owns the DOM state now.
+    if (!completed || this.presented) return;
     this.setStatus('idle');
     this.updateDomState(false);
     this.unlockPage();
@@ -785,10 +799,22 @@ export class SheetController {
 
   private async runSettleMotion(motion: SettleMotion): Promise<boolean> {
     this.setStatus(motion.status);
+    const outer = this.pendingSettle;
     this.pendingSettle = motion;
+    this.inFlightSettles.add(motion);
+    const epoch = this.presentationEpoch;
     const finished = await this.animateTo(this.detentOffsetsPx[this.activeDetent] || 0, motion.animation);
+    this.inFlightSettles.delete(motion);
     if (!finished) return false;
-    if (this.pendingSettle === motion) this.pendingSettle = null;
+    if (this.pendingSettle === motion) {
+      // A snap that finished inside a still-running settle (e.g. stepTo() during a reduced-motion
+      // entrance fade) hands ownership back, so a tap that cancels that fade can still resume it.
+      this.pendingSettle = outer && outer !== motion && this.inFlightSettles.has(outer) ? outer : null;
+    }
+    // Dismissed (and possibly re-presented) while settling: a newer lifecycle owns the sheet,
+    // so drop this completion (no presented-change, focus move, or idle status from it).
+    // Detent steps keep the epoch, so they still complete.
+    if (!this.presented || epoch !== this.presentationEpoch) return true;
     motion.complete();
     return true;
   }
@@ -939,10 +965,16 @@ export class SheetController {
     const content = this.parts.content;
     const backdrop = this.parts.backdrop;
     const resolved = resolveAnimation(settings);
+    // Any newer motion (snap, fade, or travel) supersedes an older fade's target.
+    const generation = ++this.motionGeneration;
 
-    if (!content || shouldSkipMotion(resolved.skip)) {
+    if (!content || resolved.skip === true) {
       this.applyOffset(targetOffsetPx, 'idle');
       return true;
+    }
+
+    if (resolved.skip === 'auto' && prefersReducedMotion()) {
+      return this.fadeTo(targetOffsetPx, generation);
     }
 
     const startOffset = this.currentOffsetPx;
@@ -996,10 +1028,13 @@ export class SheetController {
     };
     this.activeMotion = { cancel: cancelMotion };
 
+    // Follow the same curve as the WAAPI animation so outlets, travel events, and theme
+    // dimming stay in sync with the sheet instead of lagging behind on a linear ramp.
+    const ease = createEasingFunction(resolved.easing);
     const tick = (): void => {
       if (cancelled) return;
       const progress = duration === 0 ? 1 : clamp((performance.now() - started) / duration, 0, 1);
-      const offset = startOffset + (targetOffsetPx - startOffset) * progress;
+      const offset = startOffset + (targetOffsetPx - startOffset) * ease(progress);
       this.currentOffsetPx = offset;
       this.applyOutletAnimations(this.getProgressForOffset(offset));
       this.updateThemeDimming(this.getProgressForOffset(offset));
@@ -1018,6 +1053,62 @@ export class SheetController {
     contentAnimation?.cancel();
     backdropAnimation?.cancel();
     this.activeMotion = null;
+    this.applyOffset(targetOffsetPx, 'idle');
+    return true;
+  }
+
+  /**
+   * Reduced-motion variant: no travel, only a short opacity fade so the change is still
+   * perceivable. Moving between two visible detents snaps since there is nothing to fade.
+   */
+  private async fadeTo(targetOffsetPx: number, generation: number): Promise<boolean> {
+    const content = this.parts.content;
+    const backdrop = this.parts.backdrop;
+    // present()/dismiss() set the status before animating; detent steps use 'settling'.
+    const entering = this.status === 'entering';
+    const exiting = this.status === 'exiting';
+
+    if (!content || (!entering && !exiting)) {
+      this.applyOffset(targetOffsetPx, 'idle');
+      return true;
+    }
+
+    if (entering) this.applyOffset(targetOffsetPx, this.status);
+
+    const duration = 180;
+    const easing = 'cubic-bezier(0.23, 1, 0.32, 1)';
+    // After applyOffset() the inline backdrop opacity is the resting value for the target detent
+    // when entering, and the currently visible value when exiting.
+    const backdropOpacity = Number.parseFloat(backdrop?.style.opacity || '0') || 0;
+    const contentAnimation = content.animate([{ opacity: entering ? 0 : 1 }, { opacity: entering ? 1 : 0 }], {
+      duration,
+      easing,
+      fill: 'both',
+    });
+    const backdropAnimation = backdrop?.animate(
+      [{ opacity: entering ? 0 : backdropOpacity }, { opacity: entering ? backdropOpacity : 0 }],
+      { duration, easing, fill: 'both' },
+    );
+
+    let cancelled = false;
+    const cancelMotion = (): void => {
+      if (cancelled) return;
+      cancelled = true;
+      contentAnimation.cancel();
+      backdropAnimation?.cancel();
+      this.activeMotion = null;
+    };
+    this.activeMotion = { cancel: cancelMotion };
+
+    await Promise.allSettled([contentAnimation.finished, backdropAnimation?.finished ?? Promise.resolve()]);
+    if (cancelled) return false;
+
+    contentAnimation.cancel();
+    backdropAnimation?.cancel();
+    if (this.activeMotion?.cancel === cancelMotion) this.activeMotion = null;
+    // A newer fade or detent snap ran meanwhile: keep its position, but let this
+    // lifecycle (present/dismiss) finish.
+    if (generation !== this.motionGeneration) return true;
     this.applyOffset(targetOffsetPx, 'idle');
     return true;
   }

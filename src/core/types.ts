@@ -46,7 +46,10 @@ export interface SheetAnimationSettings {
   duration?: number;
   /** CSS easing used by WAAPI. */
   easing?: SheetEasing;
-  /** Skip the animation and snap to the final state. */
+  /**
+   * `true` snaps to the final state. `'auto'` (default) keeps the travel animation unless the
+   * user prefers reduced motion, in which case presenting and dismissing become a short fade.
+   */
   skip?: boolean | 'auto';
   /** For dual-track sheets, select the track used by this programmatic movement. */
   track?: SheetTrack;

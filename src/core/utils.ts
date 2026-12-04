@@ -125,13 +125,71 @@ export function defineElement(name: string, constructor: CustomElementConstructo
   }
 }
 
-/** Prefer reduced motion helper. */
-export function shouldSkipMotion(settingsSkip?: boolean | 'auto'): boolean {
-  if (settingsSkip === true) return true;
-  if (settingsSkip === 'auto' && typeof matchMedia !== 'undefined') {
-    return matchMedia('(prefers-reduced-motion: reduce)').matches;
+/** True when the user asked the OS to reduce motion. */
+export function prefersReducedMotion(): boolean {
+  return typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+const keywordEasings: Record<string, [number, number, number, number]> = {
+  ease: [0.25, 0.1, 0.25, 1],
+  'ease-in': [0.42, 0, 1, 1],
+  'ease-out': [0, 0, 0.58, 1],
+  'ease-in-out': [0.42, 0, 0.58, 1],
+};
+
+/**
+ * Build a JS function matching a CSS easing string, so values derived from time
+ * (outlet animations, travel events, theme dimming) follow the same curve as the
+ * WAAPI animation driving the sheet. Unsupported easings fall back to linear.
+ */
+export function createEasingFunction(easing: string | undefined): (progress: number) => number {
+  const value = (easing || 'linear').trim().toLowerCase();
+  let points = keywordEasings[value];
+  if (!points) {
+    const match = /^cubic-bezier\(([^)]+)\)$/.exec(value);
+    const parsed = match?.[1].split(',').map((part) => Number.parseFloat(part));
+    if (parsed?.length === 4 && parsed.every(Number.isFinite)) {
+      points = parsed as [number, number, number, number];
+    }
   }
-  return false;
+  if (!points) return (progress) => clamp(progress, 0, 1);
+
+  const [x1, y1, x2, y2] = points;
+  const curve = (t: number, a: number, b: number): number => {
+    const inverse = 1 - t;
+    return 3 * inverse * inverse * t * a + 3 * inverse * t * t * b + t * t * t;
+  };
+  const slope = (t: number, a: number, b: number): number => {
+    const inverse = 1 - t;
+    return 3 * inverse * inverse * a + 6 * inverse * t * (b - a) + 3 * t * t * (1 - b);
+  };
+
+  return (progress) => {
+    const x = clamp(progress, 0, 1);
+    if (x === 0 || x === 1) return x;
+
+    // Newton-Raphson first, bisection fallback when the slope is too flat.
+    let t = x;
+    for (let i = 0; i < 8; i += 1) {
+      const error = curve(t, x1, x2) - x;
+      if (Math.abs(error) < 1e-6) return curve(t, y1, y2);
+      const derivative = slope(t, x1, x2);
+      if (Math.abs(derivative) < 1e-6) break;
+      t -= error / derivative;
+    }
+
+    let low = 0;
+    let high = 1;
+    t = x;
+    for (let i = 0; i < 32; i += 1) {
+      const estimate = curve(t, x1, x2);
+      if (Math.abs(estimate - x) < 1e-6) break;
+      if (estimate < x) low = t;
+      else high = t;
+      t = (low + high) / 2;
+    }
+    return curve(t, y1, y2);
+  };
 }
 
 /** Creates a stable id with a readable prefix. */
