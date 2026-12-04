@@ -192,6 +192,40 @@ describe('reduced motion', () => {
     expect(sheet.controller.getTravelEvent().activeDetent).toBe(2);
   });
 
+  it('drops the entrance completion when dismiss() supersedes the entrance fade', async () => {
+    mockReducedMotion(true);
+    const sheet = mountSheet();
+    const pending: (() => void)[] = [];
+    for (const selector of ['cap-sheet-content', 'cap-sheet-backdrop']) {
+      Object.defineProperty(sheet.querySelector(selector) as HTMLElement, 'animate', {
+        configurable: true,
+        value: () => {
+          let resolve: () => void = () => undefined;
+          const finished = new Promise<void>((done) => (resolve = done));
+          pending.push(() => resolve());
+          return { finished, cancel: () => resolve() } as unknown as Animation;
+        },
+      });
+    }
+    sheet.controller.connect();
+
+    const presentedChanges: boolean[] = [];
+    sheet.addEventListener('cap-sheet-presented-change', (event) => {
+      presentedChanges.push((event as CustomEvent<{ presented: boolean }>).detail.presented);
+    });
+
+    const presenting = sheet.present();
+    const dismissing = sheet.dismiss();
+    pending.splice(0).forEach((release) => release());
+    await presenting;
+    pending.splice(0).forEach((release) => release());
+    await dismissing;
+
+    expect(presentedChanges).toEqual([false]);
+    const view = sheet.querySelector('cap-sheet-view') as HTMLElement;
+    expect(view.dataset.presented).toBe('false');
+  });
+
   it('still snaps when skip is forced', async () => {
     mockReducedMotion(true);
     const sheet = mountSheet();

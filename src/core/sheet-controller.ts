@@ -797,6 +797,9 @@ export class SheetController {
     const finished = await this.animateTo(this.detentOffsetsPx[this.activeDetent] || 0, motion.animation);
     if (!finished) return false;
     if (this.pendingSettle === motion) this.pendingSettle = null;
+    // Dismissed while settling: dismiss() owns the lifecycle now, so drop this completion
+    // (no presented-change, focus move, or idle status for a closing sheet).
+    if (!this.presented) return true;
     motion.complete();
     return true;
   }
