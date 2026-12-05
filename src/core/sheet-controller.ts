@@ -361,6 +361,11 @@ export class SheetController {
   private lockedScroll = false;
   private inertHeldElements = new Set<HTMLElement>();
   private remeasureFrame: number | null = null;
+  /**
+   * The viewport resized (fold, rotation, window resize) while a motion was running toward
+   * offsets measured for the old layout, so the motion must land on the remeasured detent.
+   */
+  private resnapAfterMotion = false;
   private activeMotion: { cancel: () => void } | null = null;
   /** Bumped by every animateTo() call; a reduced-motion fade only applies its target if still current. */
   private motionGeneration = 0;
@@ -449,6 +454,9 @@ export class SheetController {
     this.cancelActiveMotion();
     this.applyOffset(this.currentOffsetPx, this.status);
     this.remeasure();
+    // The gesture now owns the position: its release (or the resumed settle after a tap) uses
+    // the offsets just remeasured, so a resize correction deferred to an older motion is dropped.
+    this.resnapAfterMotion = false;
     const axis = isVerticalTrack(this.activeTrack) ? 'y' : 'x';
     const startPos = axis === 'y' ? event.clientY : event.clientX;
     this.pointerTravel = {
@@ -1135,8 +1143,16 @@ export class SheetController {
     contentAnimation?.cancel();
     backdropAnimation?.cancel();
     this.activeMotion = null;
-    this.applyOffset(targetOffsetPx, 'idle');
+    this.applyOffset(this.resolveMotionTarget(targetOffsetPx), 'idle');
     return true;
+  }
+
+  /** The resting offset for a finished motion, corrected when the viewport resized mid-motion. */
+  private resolveMotionTarget(targetOffsetPx: number): number {
+    if (!this.resnapAfterMotion) return targetOffsetPx;
+    this.resnapAfterMotion = false;
+    if (!this.presented) return targetOffsetPx;
+    return this.detentOffsetsPx[this.activeDetent] || 0;
   }
 
   /**
@@ -1190,8 +1206,14 @@ export class SheetController {
     if (this.activeMotion?.cancel === cancelMotion) this.activeMotion = null;
     // A newer fade or detent snap ran meanwhile: keep its position, but let this
     // lifecycle (present/dismiss) finish.
-    if (generation !== this.motionGeneration) return true;
-    this.applyOffset(targetOffsetPx, 'idle');
+    if (generation !== this.motionGeneration) {
+      // The newer snap already landed, but a resize deferred to this fade must still apply.
+      if (this.resnapAfterMotion && !this.activeMotion && !this.pointerTravel?.dragging) {
+        this.applyOffset(this.resolveMotionTarget(this.currentOffsetPx), this.status);
+      }
+      return true;
+    }
+    this.applyOffset(this.resolveMotionTarget(targetOffsetPx), 'idle');
     return true;
   }
 
@@ -1587,6 +1609,11 @@ export class SheetController {
       if (!this.presented) return;
       this.remeasure();
       if (this.status === 'dragging') return;
+      if (this.activeMotion) {
+        // A running animation would overwrite this offset and then settle on its stale target.
+        this.resnapAfterMotion = true;
+        return;
+      }
       this.applyOffset(this.detentOffsetsPx[this.activeDetent] || 0, this.status);
     });
   }
