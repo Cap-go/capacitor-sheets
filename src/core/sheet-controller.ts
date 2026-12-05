@@ -122,10 +122,23 @@ const defaultAnimation: Required<Pick<SheetAnimationSettings, 'duration' | 'easi
 };
 
 const stackRegistry = new Map<string, Set<SheetController>>();
+/** Presented sheets per document in presentation order; the last one owns Escape and Tab. */
+const presentedOrder = new WeakMap<Document, SheetController[]>();
+
+/** Asymptotic rubber band: resists more the further it is pulled and never exceeds `limit`. */
+function rubberBand(distance: number, limit: number): number {
+  if (distance <= 0 || limit <= 0) return 0;
+  return limit * (1 - 1 / ((distance * rubberBandStiffness) / limit + 1));
+}
+
+function isScrollable(overflow: string): boolean {
+  return overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay';
+}
 
 interface DocumentLockSnapshot {
   htmlOverflow: string;
   htmlTouchAction: string;
+  htmlScrollbarGutter: string;
   bodyOverflow: string;
   bodyTouchAction: string;
 }
@@ -286,21 +299,35 @@ export function readOptionsFromElement(root: HTMLElement): SheetOptions {
   };
 }
 
+/** Motion phase: exits run shorter than entrances so a dismissed sheet gets out of the way quickly. */
+type MotionPhase = 'enter' | 'exit';
+
+const presetDefaults: Record<string, { duration: number; exitDuration: number; easing: string }> = {
+  gentle: { duration: 520, exitDuration: 380, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' },
+  smooth: { duration: defaultAnimation.duration, exitDuration: 300, easing: defaultAnimation.easing },
+  snappy: { duration: 260, exitDuration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+};
+
+/** Shortest settle a fast release may shorten a gesture-driven snap to. */
+const minimumMomentumDuration = 180;
+/** Release speed (CSS px/s) above which a swipe counts as a fling to the next detent. */
+const flingVelocity = 700;
+/** How far ahead (s) a fling projects the release position to choose its detent. */
+const flingProjection = 0.15;
+/** Initial slope of the rubber band past the travel ends (iOS-like resistance). */
+const rubberBandStiffness = 0.3;
+
 function resolveAnimation(
   settings?: SheetAnimationSettings,
+  phase: MotionPhase = 'enter',
 ): Required<Pick<SheetAnimationSettings, 'duration' | 'easing' | 'skip' | 'contentMove'>> {
   const preset = settings?.preset || 'smooth';
-  const presetDefaults: Record<string, Pick<SheetAnimationSettings, 'duration' | 'easing'>> = {
-    gentle: { duration: 520, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' },
-    smooth: { duration: defaultAnimation.duration, easing: defaultAnimation.easing },
-    snappy: { duration: 260, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
-  };
+  const defaults = presetDefaults[preset] ?? presetDefaults.smooth;
 
   return {
     ...defaultAnimation,
-    ...presetDefaults[preset],
-    duration: settings?.duration ?? presetDefaults[preset]?.duration ?? defaultAnimation.duration,
-    easing: settings?.easing ?? presetDefaults[preset]?.easing ?? defaultAnimation.easing,
+    duration: settings?.duration ?? (phase === 'exit' ? defaults.exitDuration : defaults.duration),
+    easing: settings?.easing ?? defaults.easing,
     skip: settings?.skip ?? defaultAnimation.skip,
     contentMove: settings?.contentMove ?? defaultAnimation.contentMove,
   };
@@ -352,6 +379,10 @@ export class SheetController {
   private documentListenersAttached = false;
   private viewListenersElement: HTMLElement | null = null;
   private visualViewportListenersAttached = false;
+  /** Backdrop tokens read once per measure instead of on every pointermove / frame. */
+  private backdropTokens = { opacity: 0.44, color: 'rgb(0 0 0)' };
+  /** Last stacking depth applied to outlets, to skip redundant style writes per frame. */
+  private appliedStackDepth: number | null = null;
 
   private readonly handleVisualViewportResize = (event?: Event): void => {
     const view = this.parts.view;
@@ -379,8 +410,12 @@ export class SheetController {
   };
 
   private readonly handleDocumentKeyDown = (event: KeyboardEvent): void => {
-    if (!this.presented) return;
+    // With stacked or nested sheets only the most recently presented one reacts, so a single
+    // Escape closes one layer and Tab stays trapped in the front sheet.
+    if (!this.presented || !this.isFrontmostPresented()) return;
     if (event.key === 'Escape' && this.options.closeOnEscape !== false) {
+      // Something inside the sheet (a combobox, a menu) already handled this Escape.
+      if (event.defaultPrevented) return;
       event.preventDefault();
       void this.dismiss({ source: 'escape' });
       return;
@@ -486,7 +521,8 @@ export class SheetController {
       return;
     }
 
-    const nearest = this.nearestDetentForOffset(this.currentOffsetPx, this.releaseVelocity(travel));
+    const releaseVelocity = this.releaseVelocity(travel);
+    const nearest = this.nearestDetentForOffset(this.currentOffsetPx, releaseVelocity);
     dispatch(this.root, 'cap-sheet-drag-end', this.getTravelEvent());
 
     // A drag that interrupted present() still owes the presentation lifecycle
@@ -496,11 +532,24 @@ export class SheetController {
     }
 
     if (nearest === 0 && this.options.swipeDismissal !== false) {
-      void this.dismiss({ source: 'gesture' });
+      const animation = this.momentumAnimation(
+        this.options.exitingAnimationSettings,
+        this.detentOffsetsPx[0] || this.hiddenOffsetPx,
+        releaseVelocity,
+        'exit',
+      );
+      void this.dismiss({ source: 'gesture', animation });
       return;
     }
 
-    void this.stepTo(nearest, { source: 'gesture' });
+    const target = clamp(nearest, this.options.swipeDismissal === false ? 1 : 0, this.detentOffsetsPx.length - 1);
+    const animation = this.momentumAnimation(
+      this.options.steppingAnimationSettings,
+      this.detentOffsetsPx[target] || 0,
+      releaseVelocity,
+      'enter',
+    );
+    void this.stepTo(nearest, { source: 'gesture', animation });
   };
 
   private readonly handleWheel = (event: WheelEvent): void => {
@@ -508,17 +557,26 @@ export class SheetController {
     if (!(event.target instanceof Element)) return;
     if (!this.parts.content?.contains(event.target) && event.target !== this.parts.backdrop) return;
 
-    const delta = isVerticalTrack(this.activeTrack) ? event.deltaY : event.deltaX;
+    const vertical = isVerticalTrack(this.activeTrack);
+    const delta = vertical ? event.deltaY : event.deltaX;
     if (Math.abs(delta) < 1) return;
 
-    const nextOffset = this.limitOffset(this.currentOffsetPx + delta);
+    // Scroll handoff: a scrollable area under the pointer (cap-scroll, or the content itself)
+    // scrolls first; the sheet only travels once that area reaches its edge.
+    if (this.canScrollWithin(event.target, delta, vertical ? 'y' : 'x')) return;
+
+    // Wheel and trackpad input moves the sheet like scrolled content: a positive delta (content
+    // moving up/left) moves the sheet up/left, matching touch drags and native scroll direction.
+    const nextOffset = this.limitOffset(this.currentOffsetPx - delta);
     if (Math.abs(nextOffset - this.currentOffsetPx) < 0.5) return;
 
     event.preventDefault();
+    // Do not fight a running present/dismiss/snap animation.
+    if (this.activeMotion) return;
     this.applyOffset(nextOffset, 'dragging');
     window.clearTimeout((this.root as HTMLElement & { __capWheelSettle?: number }).__capWheelSettle);
     (this.root as HTMLElement & { __capWheelSettle?: number }).__capWheelSettle = window.setTimeout(() => {
-      const nearest = this.nearestDetentForOffset(this.currentOffsetPx, delta * 10);
+      const nearest = this.nearestDetentForOffset(this.currentOffsetPx, -delta * 10);
       if (nearest === 0 && this.options.swipeDismissal !== false) {
         void this.dismiss({ source: 'gesture' });
       } else {
@@ -554,11 +612,14 @@ export class SheetController {
     this.updateDomState(false);
     this.addGlobalListeners();
     this.registerStack();
+    // A sheet that starts (or reconnects) presented owns Escape/Tab like one opened by present().
+    if (nextPresented) this.trackPresentedOrder(true);
   }
 
   /** Disconnect listeners and restore outside DOM state. */
   disconnect(): void {
     this.connected = false;
+    this.trackPresentedOrder(false);
     this.removeGlobalListeners();
     this.unlockPage();
     this.clearInert();
@@ -583,11 +644,19 @@ export class SheetController {
     this.activeTrack = trackForPlacement(placement, tracks);
 
     this.parts.view?.setAttribute('content-placement', placement);
-    this.parts.view?.setAttribute('role', this.options.sheetRole || 'dialog');
+    const role = this.options.sheetRole || 'dialog';
+    this.parts.view?.setAttribute('role', role);
     this.applySafeArea();
     this.handleVisualViewportResize();
-    if (this.parts.content) {
-      this.parts.content.setAttribute('aria-modal', attributeBoolean(this.options.inertOutside !== false));
+    // aria-modal and the accessible name belong on the element carrying the dialog role.
+    const dialogHost = this.getDialogHost();
+    if (dialogHost) {
+      if (role === 'dialog' || role === 'alertdialog') {
+        dialogHost.setAttribute('aria-modal', attributeBoolean(this.options.inertOutside !== false));
+      } else {
+        dialogHost.removeAttribute('aria-modal');
+      }
+      if (dialogHost !== this.parts.content) this.parts.content?.removeAttribute('aria-modal');
     }
     this.linkAccessibleNames();
     if (this.connected && !this.presented && this.parts.content && affectsDismissedOffset(options)) {
@@ -603,6 +672,7 @@ export class SheetController {
   /** Register a view, backdrop, content, or semantic part. */
   registerPart(part: keyof Omit<SheetParts, 'outlets' | 'islands' | 'externalOverlays'>, element: HTMLElement): void {
     this.parts[part] = element;
+    if (part === 'content') this.appliedStackDepth = null;
     this.configure(this.options);
     if (this.connected && part === 'view') {
       this.addViewListeners();
@@ -629,6 +699,9 @@ export class SheetController {
   registerOutlet(element: HTMLElement): void {
     this.parts.outlets.add(element);
     this.updateOutletProgress();
+    // Give the new outlet the current stacking state even when the depth itself is unchanged.
+    this.appliedStackDepth = null;
+    this.updateStack();
   }
 
   /** Unregister an outlet. */
@@ -669,7 +742,9 @@ export class SheetController {
     this.lockPage();
     this.applyInert();
     this.retainThemeDimmer();
+    this.trackPresentedOrder(true);
     this.setStatus('entering');
+    this.updateStack();
     dispatch(this.root, 'cap-sheet-present', this.getTravelEvent());
     const source = options.source || 'programmatic';
     let resolvePresent!: () => void;
@@ -714,12 +789,17 @@ export class SheetController {
     this.pendingSettle = null;
     this.abandonDeferredEntering();
     this.updateDetentState();
+    this.trackPresentedOrder(false);
     this.setStatus('exiting');
     dispatch(this.root, 'cap-sheet-dismiss', this.getTravelEvent());
-    const completed = await this.animateTo(this.detentOffsetsPx[0] || this.hiddenOffsetPx, {
-      ...(this.options.exitingAnimationSettings || {}),
-      ...(options.animation || {}),
-    });
+    const completed = await this.animateTo(
+      this.detentOffsetsPx[0] || this.hiddenOffsetPx,
+      {
+        ...(this.options.exitingAnimationSettings || {}),
+        ...(options.animation || {}),
+      },
+      'exit',
+    );
     // Superseded (e.g. present() during the exit): the newer call owns the DOM state now.
     if (!completed || this.presented) return;
     this.setStatus('idle');
@@ -830,6 +910,7 @@ export class SheetController {
 
   /** Recalculate content size and detent offsets. */
   remeasure(): void {
+    this.readBackdropTokens();
     const content = this.parts.content;
     if (!content) return;
 
@@ -942,10 +1023,7 @@ export class SheetController {
     }
 
     if (backdrop) {
-      backdrop.style.opacity = String(
-        progress *
-          Number.parseFloat(getComputedStyle(backdrop).getPropertyValue('--cap-sheet-backdrop-opacity') || '0.44'),
-      );
+      backdrop.style.opacity = String(progress * this.backdropTokens.opacity);
       backdrop.style.pointerEvents = progress > 0.01 && !this.hasInteractiveOutside() ? 'auto' : 'none';
     }
 
@@ -958,13 +1036,18 @@ export class SheetController {
 
     this.applyOutletAnimations(progress);
     this.updateThemeDimming(progress);
+    this.updateStack();
     dispatch(this.root, 'cap-sheet-travel', this.getTravelEvent());
   }
 
-  private async animateTo(targetOffsetPx: number, settings?: SheetAnimationSettings): Promise<boolean> {
+  private async animateTo(
+    targetOffsetPx: number,
+    settings?: SheetAnimationSettings,
+    phase: MotionPhase = 'enter',
+  ): Promise<boolean> {
     const content = this.parts.content;
     const backdrop = this.parts.backdrop;
-    const resolved = resolveAnimation(settings);
+    const resolved = resolveAnimation(settings, phase);
     // Any newer motion (snap, fade, or travel) supersedes an older fade's target.
     const generation = ++this.motionGeneration;
 
@@ -1007,9 +1090,7 @@ export class SheetController {
         )
       : null;
 
-    const backdropOpacity = backdrop
-      ? Number.parseFloat(getComputedStyle(backdrop).getPropertyValue('--cap-sheet-backdrop-opacity') || '0.44')
-      : 0;
+    const backdropOpacity = backdrop ? this.backdropTokens.opacity : 0;
     const backdropAnimation = backdrop?.animate(
       [{ opacity: fromProgress * backdropOpacity }, { opacity: toProgress * backdropOpacity }],
       { duration, easing: resolved.easing, fill: 'both' },
@@ -1038,6 +1119,7 @@ export class SheetController {
       this.currentOffsetPx = offset;
       this.applyOutletAnimations(this.getProgressForOffset(offset));
       this.updateThemeDimming(this.getProgressForOffset(offset));
+      this.updateStack();
       dispatch(this.root, 'cap-sheet-travel', this.getTravelEvent());
       if (progress < 1) frame = requestAnimationFrame(tick);
     };
@@ -1124,25 +1206,54 @@ export class SheetController {
   private limitOffset(offsetPx: number): number {
     const sign = trackSign(this.activeTrack);
     const maxAbs = Math.abs(this.hiddenOffsetPx);
-    const min = sign < 0 ? -maxAbs : 0;
-    const max = sign < 0 ? 0 : maxAbs;
+    // Without swipe dismissal the lowest detent is the end of travel, so dragging past it
+    // rubber-bands instead of sliding freely toward the hidden position.
+    const dismissEnd =
+      this.options.swipeDismissal === false ? Math.abs(this.detentOffsetsPx[1] ?? this.hiddenOffsetPx) : maxAbs;
+    const min = sign < 0 ? -dismissEnd : 0;
+    const max = sign < 0 ? 0 : dismissEnd;
     if (this.options.swipeOvershoot === false) return clamp(offsetPx, min, max);
 
-    if (offsetPx < min) return min + (offsetPx - min) * 0.18;
-    if (offsetPx > max) return max + (offsetPx - max) * 0.18;
+    const limit = Math.min(maxAbs * 0.12, getEmPx(this.parts.content || this.root) * 4);
+    if (offsetPx < min) return min - rubberBand(min - offsetPx, limit);
+    if (offsetPx > max) return max + rubberBand(offsetPx - max, limit);
     return offsetPx;
   }
 
   private nearestDetentForOffset(offsetPx: number, velocity: number): number {
     const sign = trackSign(this.activeTrack);
-    const fling = Math.abs(velocity) > 700 ? Math.sign(velocity) * sign : 0;
-    if (fling > 0) return Math.max(0, this.activeDetent - 1);
-    if (fling < 0) return Math.min(this.detentOffsetsPx.length - 1, this.activeDetent + 1);
+    const minIndex = this.options.swipeDismissal === false ? 1 : 0;
+    const lastIndex = this.detentOffsetsPx.length - 1;
+    // > 0 flings toward the dismissed position, < 0 toward fully presented.
+    const fling = Math.abs(velocity) > flingVelocity ? Math.sign(velocity) * sign : 0;
+
+    if (fling !== 0) {
+      // Pick among the detents ahead of the current position in the fling direction (not
+      // relative to the detent the drag started from, which could send the sheet backwards),
+      // using where the release momentum would carry the sheet.
+      // Signed travel toward dismissal, so an overshoot past the open end stays negative.
+      const current = offsetPx * sign;
+      const projected = current + fling * Math.abs(velocity) * flingProjection;
+      let best = fling > 0 ? minIndex : lastIndex;
+      let bestDistance = Number.POSITIVE_INFINITY;
+      this.detentOffsetsPx.forEach((offset, index) => {
+        if (index < minIndex) return;
+        const position = offset * sign;
+        const distanceAhead = (position - current) * fling;
+        if (distanceAhead <= 1) return;
+        const distance = Math.abs(position - projected);
+        if (distance < bestDistance) {
+          best = index;
+          bestDistance = distance;
+        }
+      });
+      return best;
+    }
 
     let nearest = 0;
     let nearestDistance = Number.POSITIVE_INFINITY;
     this.detentOffsetsPx.forEach((offset, index) => {
-      if (index === 0 && this.options.swipeDismissal === false) return;
+      if (index < minIndex) return;
       const distance = Math.abs(offset - offsetPx);
       if (distance < nearestDistance) {
         nearest = index;
@@ -1150,6 +1261,59 @@ export class SheetController {
       }
     });
     return nearest;
+  }
+
+  /**
+   * Shorten a gesture-driven settle so the sheet leaves the finger at (about) the speed it was
+   * released with, instead of decelerating abruptly into a fixed-length curve. Explicit
+   * `duration` settings are respected.
+   */
+  private momentumAnimation(
+    base: SheetAnimationSettings | undefined,
+    targetOffsetPx: number,
+    velocity: number,
+    phase: MotionPhase,
+  ): SheetAnimationSettings | undefined {
+    if (base?.duration !== undefined) return undefined;
+    const distance = targetOffsetPx - this.currentOffsetPx;
+    // Only momentum carrying the sheet toward its target counts.
+    const speed = Math.sign(distance) === Math.sign(velocity) ? Math.abs(velocity) : 0;
+    if (Math.abs(distance) < 1 || speed === 0) return undefined;
+
+    const resolved = resolveAnimation(base, phase);
+    const ease = createEasingFunction(resolved.easing);
+    const sample = 0.01;
+    const initialSlope = Math.max(ease(sample) / sample, 1);
+    const matched = ((initialSlope * Math.abs(distance)) / speed) * 1000;
+    const duration = Math.round(clamp(matched, minimumMomentumDuration, resolved.duration));
+    return duration < resolved.duration ? { duration } : undefined;
+  }
+
+  /** True when a scrollable element between `target` and the sheet content can still scroll by `delta`. */
+  private canScrollWithin(target: EventTarget | null, delta: number, axis: 'x' | 'y'): boolean {
+    const content = this.parts.content;
+    if (!content || !(target instanceof Element) || !content.contains(target)) return false;
+    const view = this.root.ownerDocument.defaultView;
+    for (let element: Element | null = target; element; element = element.parentElement) {
+      if (element instanceof HTMLElement) {
+        const style = view?.getComputedStyle(element);
+        const overflow = axis === 'y' ? style?.overflowY : style?.overflowX;
+        if (overflow && isScrollable(overflow)) {
+          const position = axis === 'y' ? element.scrollTop : element.scrollLeft;
+          const max =
+            axis === 'y' ? element.scrollHeight - element.clientHeight : element.scrollWidth - element.clientWidth;
+          if (max > 1) {
+            if (delta > 0 ? position < max - 1 : position > 1) return true;
+            // At its edge, a container with overscroll-behavior contain/none does not chain the
+            // scroll to its ancestors, so the sheet takes the input instead of nothing moving.
+            const overscroll = axis === 'y' ? style?.overscrollBehaviorY : style?.overscrollBehaviorX;
+            if (overscroll === 'contain' || overscroll === 'none') return false;
+          }
+        }
+      }
+      if (element === content) break;
+    }
+    return false;
   }
 
   private hasInteractiveOutside(): boolean {
@@ -1273,15 +1437,21 @@ export class SheetController {
     this.updateDetentState();
   }
 
+  /** The element exposing the sheet role: the view when present, the content otherwise. */
+  private getDialogHost(): HTMLElement | undefined {
+    return this.parts.view || this.parts.content;
+  }
+
   private linkAccessibleNames(): void {
-    if (!this.parts.content) return;
+    const host = this.getDialogHost();
+    if (!host) return;
     if (this.parts.title) {
       if (!this.parts.title.id) this.parts.title.id = createId('cap-sheet-title');
-      this.parts.content.setAttribute('aria-labelledby', this.parts.title.id);
+      host.setAttribute('aria-labelledby', this.parts.title.id);
     }
     if (this.parts.description) {
       if (!this.parts.description.id) this.parts.description.id = createId('cap-sheet-description');
-      this.parts.content.setAttribute('aria-describedby', this.parts.description.id);
+      host.setAttribute('aria-describedby', this.parts.description.id);
     }
   }
 
@@ -1305,6 +1475,12 @@ export class SheetController {
   private trapFocus(event: KeyboardEvent): void {
     const content = this.parts.content;
     if (!content) return;
+    // Registered islands and external overlays stay interactive outside the sheet: keep native
+    // Tab order inside them instead of pulling focus back into the sheet.
+    const active = this.root.ownerDocument.activeElement;
+    if (active && [...this.parts.islands, ...this.parts.externalOverlays].some((element) => element.contains(active))) {
+      return;
+    }
     const focusable = getFocusable(content);
     if (focusable.length === 0) {
       event.preventDefault();
@@ -1314,7 +1490,12 @@ export class SheetController {
 
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
-    const active = this.root.ownerDocument.activeElement;
+    // Focus sits on the content itself or escaped it: bring it back to the matching end.
+    if (!active || active === content || !content.contains(active)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus({ preventScroll: true });
+      return;
+    }
     if (event.shiftKey && active === first) {
       event.preventDefault();
       last.focus({ preventScroll: true });
@@ -1335,9 +1516,19 @@ export class SheetController {
       documentLockSnapshot.set(doc, {
         htmlOverflow: documentElement.style.overflow,
         htmlTouchAction: documentElement.style.touchAction,
+        htmlScrollbarGutter: documentElement.style.getPropertyValue('scrollbar-gutter'),
         bodyOverflow: body.style.overflow,
         bodyTouchAction: body.style.touchAction,
       });
+      // Hiding a classic (non-overlay) scrollbar would widen the page and shift it sideways
+      // under the backdrop; keep its gutter reserved while the page is locked.
+      // A page that already reserves its gutter (e.g. `stable both-edges`) keeps its own setting.
+      const scrollbarWidth = (doc.defaultView?.innerWidth ?? 0) - documentElement.clientWidth;
+      const existingGutter = doc.defaultView?.getComputedStyle(documentElement).getPropertyValue('scrollbar-gutter');
+      const reservesGutter = Boolean(existingGutter && existingGutter.trim() !== 'auto');
+      if (!reservesGutter && documentElement.clientWidth > 0 && scrollbarWidth > 0) {
+        documentElement.style.setProperty('scrollbar-gutter', 'stable');
+      }
     }
 
     documentElement.style.overflow = 'hidden';
@@ -1366,6 +1557,11 @@ export class SheetController {
     delete body.dataset.capSheetScrollLocked;
     documentElement.style.overflow = snapshot?.htmlOverflow ?? '';
     documentElement.style.touchAction = snapshot?.htmlTouchAction ?? '';
+    if (snapshot?.htmlScrollbarGutter) {
+      documentElement.style.setProperty('scrollbar-gutter', snapshot.htmlScrollbarGutter);
+    } else {
+      documentElement.style.removeProperty('scrollbar-gutter');
+    }
     body.style.overflow = snapshot?.bodyOverflow ?? '';
     body.style.touchAction = snapshot?.bodyTouchAction ?? '';
     documentLockDepth.delete(doc);
@@ -1495,6 +1691,9 @@ export class SheetController {
       this.inertHeldElements.add(child);
       this.applyInertForElement(child, allowed);
     }
+    // A sheet presented later may sit underneath an already presented one (lower z-index or earlier
+    // in paint order). Let the front-most holder decide, so inert ownership matches keyboard ownership.
+    this.reapplyDocumentInert(doc);
   }
 
   private clearInert(): void {
@@ -1535,9 +1734,9 @@ export class SheetController {
     const holders = inertHolders.get(doc);
     if (!holders?.size) return;
 
-    const top = Array.from(holders)
-      .filter((controller) => controller.presented && controller.options.inertOutside !== false)
-      .sort((left, right) => right.getStackZIndex() - left.getStackZIndex())[0];
+    const top = SheetController.frontmostOf(
+      Array.from(holders).filter((controller) => controller.presented && controller.options.inertOutside !== false),
+    );
     if (!top) return;
 
     const allowed = top.getAllowedOutsideElements();
@@ -1563,9 +1762,7 @@ export class SheetController {
 
   private updateThemeDimming(progress: number): void {
     if (!this.hasThemeDimmer || this.options.themeColorDimming !== 'auto') return;
-    const color = this.parts.backdrop
-      ? getComputedStyle(this.parts.backdrop).getPropertyValue('--cap-sheet-backdrop-color') || 'rgb(0 0 0)'
-      : 'rgb(0 0 0)';
+    const color = this.parts.backdrop ? this.backdropTokens.color : 'rgb(0 0 0)';
     setThemeColorDimming(this.root.ownerDocument, clamp(progress * 0.44, 0, 0.7), color);
   }
 
@@ -1644,14 +1841,89 @@ export class SheetController {
   private updateStack(): void {
     if (!this.stackId) return;
     const stack = Array.from(stackRegistry.get(this.stackId) || []);
-    const presented = stack.filter((controller) => controller.presented);
+    // Each sheet's depth is how many sheets above it are presented, counted fractionally while
+    // they travel, so the sheets below recede with the front sheet instead of snapping once its
+    // entrance finishes. Resting depths stay whole numbers.
+    const contributions = stack.map((controller) => controller.getStackContribution());
     stack.forEach((controller, index) => {
       controller.parts.view?.style.setProperty('--cap-sheet-z-index', String(1000 + index * 2));
-      const depth = presented.length - presented.indexOf(controller) - 1;
-      const stackDepth = Math.max(depth, 0);
-      controller.parts.content?.style.setProperty('--cap-sheet-stack-depth', String(stackDepth));
-      controller.applyStackingAnimations(stackDepth);
+      let depth = 0;
+      for (let above = index + 1; above < stack.length; above += 1) depth += contributions[above];
+      depth = Math.round(depth * 1000) / 1000;
+      if (controller.appliedStackDepth === depth) return;
+      controller.appliedStackDepth = depth;
+      controller.parts.content?.style.setProperty('--cap-sheet-stack-depth', String(depth));
+      controller.applyStackingAnimations(depth);
     });
+  }
+
+  /** 1 once the sheet rests at any detent, easing from 0 while it enters or exits. */
+  private getStackContribution(): number {
+    if (!this.presented && this.status !== 'exiting') return 0;
+    if (this.options.contentPlacement === 'center') return this.presented ? 1 : 0;
+    const lowestDetentProgress = this.getProgressForOffset(this.detentOffsetsPx[1] ?? 0) || 1;
+    return clamp(this.getProgressForOffset(this.currentOffsetPx) / lowestDetentProgress, 0, 1);
+  }
+
+  /** Track presentation order so Escape and Tab only reach the front sheet. */
+  private trackPresentedOrder(presented: boolean): void {
+    const doc = this.root.ownerDocument;
+    const order = (presentedOrder.get(doc) || []).filter((controller) => controller !== this);
+    if (presented) order.push(this);
+    presentedOrder.set(doc, order);
+  }
+
+  /**
+   * True when this sheet is the visually front-most presented sheet, which owns Escape and the
+   * Tab trap. Front-most follows paint order: the highest `--cap-sheet-z-index` set by
+   * updateStack() (registration order inside a stack, 1000 for unstacked sheets), and for equal
+   * z-indexes the view that comes later in the document, as it paints on top. Presentation order
+   * only breaks ties the DOM cannot (a sheet without a view).
+   */
+  private isFrontmostPresented(): boolean {
+    const order = (presentedOrder.get(this.root.ownerDocument) || []).filter(
+      (controller) => controller.presented && controller.connected,
+    );
+    const front = SheetController.frontmostOf(order);
+    return !front || front === this;
+  }
+
+  /**
+   * The controller that paints on top: highest z-index, then later view in the document. Shared by
+   * keyboard ownership (isFrontmostPresented) and inert ownership (reapplyDocumentInert) so both
+   * always pick the same sheet. `controllers` is in presentation order, which breaks remaining ties.
+   */
+  private static frontmostOf(controllers: SheetController[]): SheetController | null {
+    let front: SheetController | null = null;
+    for (const controller of controllers) {
+      if (!front) {
+        front = controller;
+        continue;
+      }
+      const zDelta = controller.getStackZIndex() - front.getStackZIndex();
+      if (zDelta > 0 || (zDelta === 0 && controller.paintsAfter(front))) front = controller;
+    }
+    return front;
+  }
+
+  /** For equal z-indexes: true when this view follows `other`'s view in the document. */
+  private paintsAfter(other: SheetController): boolean {
+    const view = this.parts.view;
+    const otherView = other.parts.view;
+    if (!view || !otherView || view === otherView) return true;
+    return Boolean(otherView.compareDocumentPosition(view) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }
+
+  private readBackdropTokens(): void {
+    const backdrop = this.parts.backdrop;
+    const view = this.root.ownerDocument.defaultView;
+    if (!backdrop || !view) return;
+    const style = view.getComputedStyle(backdrop);
+    const opacity = Number.parseFloat(style.getPropertyValue('--cap-sheet-backdrop-opacity'));
+    this.backdropTokens = {
+      opacity: Number.isFinite(opacity) ? opacity : 0.44,
+      color: style.getPropertyValue('--cap-sheet-backdrop-color').trim() || 'rgb(0 0 0)',
+    };
   }
 
   private applyStackingAnimations(depth: number): void {
