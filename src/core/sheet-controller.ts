@@ -1203,7 +1203,13 @@ export class SheetController {
     if (this.activeMotion?.cancel === cancelMotion) this.activeMotion = null;
     // A newer fade or detent snap ran meanwhile: keep its position, but let this
     // lifecycle (present/dismiss) finish.
-    if (generation !== this.motionGeneration) return true;
+    if (generation !== this.motionGeneration) {
+      // The newer snap already landed, but a resize deferred to this fade must still apply.
+      if (this.resnapAfterMotion && !this.activeMotion) {
+        this.applyOffset(this.resolveMotionTarget(this.currentOffsetPx), this.status);
+      }
+      return true;
+    }
     this.applyOffset(this.resolveMotionTarget(targetOffsetPx), 'idle');
     return true;
   }

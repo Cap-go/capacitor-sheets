@@ -90,6 +90,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -131,6 +132,39 @@ describe('viewport resize (fold, unfold, rotation)', () => {
     await presented;
 
     expect(sheet.controller.status).toBe('idle');
+    expect(sheet.controller.activeDetent).toBe(1);
+    expect(internals.currentOffsetPx).toBeCloseTo(100, 3);
+  });
+
+  it('applies a resize that arrived after a detent step superseded the reduced-motion entrance fade', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query.includes('prefers-reduced-motion'),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    );
+    const sheet = mountSheet();
+    sheet.controller.connect();
+    const pending = holdAnimations(sheet);
+    const internals = sheet.controller as unknown as Internals;
+
+    // Present at the full detent; the entrance is a fade that stays pending.
+    const presented = sheet.present({ detent: 2 });
+    // A detent step snaps immediately and supersedes the fade's target.
+    await sheet.controller.stepTo(1);
+    expect(internals.currentOffsetPx).toBeCloseTo(200, 3);
+
+    layout.contentHeight = 300;
+    internals.scheduleRemeasure();
+    await vi.advanceTimersByTimeAsync(32);
+
+    pending.splice(0).forEach((finish) => finish());
+    await vi.runAllTimersAsync();
+    await presented;
+
     expect(sheet.controller.activeDetent).toBe(1);
     expect(internals.currentOffsetPx).toBeCloseTo(100, 3);
   });
