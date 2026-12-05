@@ -58,7 +58,7 @@ const usecases: Usecase[] = [
     placement: 'bottom',
     detents: ['35em'],
     sheetClass: 'demo-sheet--detents',
-    options: { defaultActiveDetent: 1, safeArea: 'none' },
+    options: { defaultActiveDetent: 1, safeArea: ['left', 'right'] },
   },
   {
     slug: 'sidebar',
@@ -68,7 +68,7 @@ const usecases: Usecase[] = [
     detents: ['20.25em'],
     handle: false,
     sheetClass: 'demo-sheet--side',
-    options: { safeArea: 'none' },
+    options: { safeArea: ['left'] },
   },
   {
     slug: 'bottom-sheet',
@@ -77,7 +77,7 @@ const usecases: Usecase[] = [
     placement: 'bottom',
     detents: ['18em', '32em'],
     sheetClass: 'demo-sheet--bottom',
-    options: { safeArea: 'none' },
+    options: { safeArea: ['left', 'right'] },
   },
   {
     slug: 'sheet-with-keyboard',
@@ -139,7 +139,7 @@ const usecases: Usecase[] = [
     detents: ['42em'],
     handle: false,
     sheetClass: 'demo-sheet--top',
-    options: { safeArea: 'none' },
+    options: { safeArea: ['left', 'right'] },
   },
   {
     slug: 'sheet-with-stacking',
@@ -148,7 +148,7 @@ const usecases: Usecase[] = [
     placement: 'bottom',
     detents: ['20em', '32em'],
     sheetClass: 'demo-sheet--stack-parent',
-    options: { defaultActiveDetent: 2, safeArea: 'none' },
+    options: { defaultActiveDetent: 2, safeArea: ['left', 'right'] },
     child: {
       slug: 'sheet-with-stacking-child',
       title: 'Stacked Details',
@@ -156,7 +156,7 @@ const usecases: Usecase[] = [
       placement: 'bottom',
       detents: ['18em', '28em'],
       sheetClass: 'demo-sheet--stacked',
-      options: { defaultActiveDetent: 2, safeArea: 'none' },
+      options: { defaultActiveDetent: 2, safeArea: ['left', 'right'] },
     },
   },
   {
@@ -167,7 +167,7 @@ const usecases: Usecase[] = [
     detents: ['28em', '46em'],
     sheetClass: 'demo-sheet--depth',
     outlet: 'depth',
-    options: { defaultActiveDetent: 2, safeArea: 'none' },
+    options: { defaultActiveDetent: 2, safeArea: ['left', 'right'] },
   },
   {
     slug: 'parallax-page',
@@ -177,7 +177,7 @@ const usecases: Usecase[] = [
     detents: ['18em', '36em'],
     sheetClass: 'demo-sheet--parallax',
     outlet: 'parallax',
-    options: { safeArea: 'none' },
+    options: { safeArea: ['left', 'right'] },
   },
   {
     slug: 'page',
@@ -204,7 +204,7 @@ const usecases: Usecase[] = [
       detents: ['60dvh', '100dvh'],
       handle: false,
       sheetClass: 'demo-sheet--lightbox-comments',
-      options: { defaultActiveDetent: 1, safeArea: 'none' },
+      options: { defaultActiveDetent: 1, safeArea: ['left', 'right'] },
     },
   },
   {

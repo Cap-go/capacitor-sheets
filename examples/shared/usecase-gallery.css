@@ -56,6 +56,9 @@ cap-sheet-trigger.demo-link {
   box-sizing: border-box;
   min-height: 100dvh;
   padding: max(1em, env(safe-area-inset-top)) clamp(1em, 3vw, 2em) calc(2em + env(safe-area-inset-bottom));
+  /* Keep content out of side insets: notches in landscape and the iPhone Duo cover camera column. */
+  padding-inline: max(clamp(1em, 3vw, 2em), env(safe-area-inset-left, 0em))
+    max(clamp(1em, 3vw, 2em), env(safe-area-inset-right, 0em));
 }
 
 .demo-depth-stage {
@@ -1549,7 +1552,7 @@ cap-sheet-content.demo-sheet--card {
 .demo-lightbox-close {
   position: absolute;
   inset-block-start: calc(0.4rem + env(safe-area-inset-top, 0em));
-  inset-inline-start: 0.4rem;
+  inset-inline-start: calc(0.4rem + env(safe-area-inset-left, 0em));
   z-index: 2;
 }
 
