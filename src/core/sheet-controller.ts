@@ -454,6 +454,9 @@ export class SheetController {
     this.cancelActiveMotion();
     this.applyOffset(this.currentOffsetPx, this.status);
     this.remeasure();
+    // The gesture now owns the position: its release (or the resumed settle after a tap) uses
+    // the offsets just remeasured, so a resize correction deferred to an older motion is dropped.
+    this.resnapAfterMotion = false;
     const axis = isVerticalTrack(this.activeTrack) ? 'y' : 'x';
     const startPos = axis === 'y' ? event.clientY : event.clientX;
     this.pointerTravel = {
@@ -1205,7 +1208,7 @@ export class SheetController {
     // lifecycle (present/dismiss) finish.
     if (generation !== this.motionGeneration) {
       // The newer snap already landed, but a resize deferred to this fade must still apply.
-      if (this.resnapAfterMotion && !this.activeMotion) {
+      if (this.resnapAfterMotion && !this.activeMotion && !this.pointerTravel?.dragging) {
         this.applyOffset(this.resolveMotionTarget(this.currentOffsetPx), this.status);
       }
       return true;

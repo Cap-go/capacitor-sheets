@@ -168,4 +168,44 @@ describe('viewport resize (fold, unfold, rotation)', () => {
     expect(sheet.controller.activeDetent).toBe(1);
     expect(internals.currentOffsetPx).toBeCloseTo(100, 3);
   });
+
+  it('does not move a dragged sheet when a superseded reduced-motion fade finishes after a resize', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query.includes('prefers-reduced-motion'),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    );
+    const sheet = mountSheet();
+    sheet.controller.connect();
+    const pending = holdAnimations(sheet);
+    const internals = sheet.controller as unknown as Internals;
+
+    // Reduced-motion entrance fade at the full detent; it stays pending (content + backdrop).
+    void sheet.present({ detent: 2 });
+    const finishFade = pending.splice(0);
+    // A regular detent step runs during the fade and owns activeMotion.
+    void sheet.controller.stepTo(1, { animation: { skip: false, duration: 300 } });
+    // The device folds during that step, so a re-snap is deferred to the running motion.
+    layout.contentHeight = 300;
+    internals.scheduleRemeasure();
+    await vi.advanceTimersByTimeAsync(32);
+
+    // A drag starts: pointerdown cancels the step, but the entrance fade keeps running.
+    const handle = sheet.querySelector('cap-sheet-handle')!;
+    const init = { bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, clientX: 195 };
+    handle.dispatchEvent(new PointerEvent('pointerdown', { ...init, clientY: 600 }));
+    handle.dispatchEvent(new PointerEvent('pointermove', { ...init, clientY: 640 }));
+    expect(sheet.controller.status).toBe('dragging');
+    const dragOffset = internals.currentOffsetPx;
+
+    // The fade finishes mid-drag; the drag position must stay put.
+    finishFade.forEach((finish) => finish());
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(internals.currentOffsetPx).toBeCloseTo(dragOffset, 3);
+  });
 });
