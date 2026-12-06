@@ -214,6 +214,7 @@ Create the Capgo app once before the first upload. GitHub Actions also include a
 
 ## Features
 
+- **Foldable ready**: tested on iPhone Duo and Pixel 9 Pro Fold. See [Foldables, tablets and split screen](#foldables-tablets-and-split-screen).
 - **Framework agnostic** custom elements: no React runtime dependency in the core package.
 - **Bottom sheets, side drawers, top sheets, and centered dialogs** through `content-placement`.
 - **Detents** with `em`, `rem`, `dvh`, `lvh`, `svh`, `calc()`, and other modern CSS lengths.
@@ -269,6 +270,13 @@ Defaults, all overridable through `enteringAnimationSettings`, `exitingAnimation
 | Lightbox                     | `content-placement="center"` plus backdrop and media content                                              |
 | Persistent Sheet with Detent | `default-presented`, `swipe-dismissal="false"`, `inert-outside="false"`, `close-on-outside-click="false"` |
 | Card                         | `content-placement="center"` with compact content                                                         |
+
+## Foldables, tablets and split screen
+
+Sheets re-snap to the right detent when the device folds or unfolds. If the fold happens during a drag, the sheet keeps following the finger and snaps to a remeasured detent on release, using the same release rules as any drag (nearest detent for slow releases, momentum projection for fast ones, see the release notes above). Sheets with side insets enabled stay clear of side safe areas such as camera cutouts and system rails; a sheet with `safe-area="none"`, such as a full-bleed lightbox, gets no side clearance.
+
+- **iPhone Duo**: tested on the iPhone Duo simulator (iOS 27.2) on the folded cover screen, the unfolded inner screen, and through a live fold and unfold.
+- **Android foldables**: tested on a Pixel 9 Pro Fold emulator (Android 16) folded, unfolded and through a live fold. Sheets keep their detent and stay draggable after the fold.
 
 ## Installation
 
