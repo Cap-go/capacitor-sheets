@@ -214,6 +214,7 @@ Create the Capgo app once before the first upload. GitHub Actions also include a
 
 ## Features
 
+- **Foldable ready**: tested on iPhone Duo folded, unfolded and while folding. See [Foldables, tablets and split screen](#foldables-tablets-and-split-screen).
 - **Framework agnostic** custom elements: no React runtime dependency in the core package.
 - **Bottom sheets, side drawers, top sheets, and centered dialogs** through `content-placement`.
 - **Detents** with `em`, `rem`, `dvh`, `lvh`, `svh`, `calc()`, and other modern CSS lengths.
@@ -269,6 +270,13 @@ Defaults, all overridable through `enteringAnimationSettings`, `exitingAnimation
 | Lightbox                     | `content-placement="center"` plus backdrop and media content                                              |
 | Persistent Sheet with Detent | `default-presented`, `swipe-dismissal="false"`, `inert-outside="false"`, `close-on-outside-click="false"` |
 | Card                         | `content-placement="center"` with compact content                                                         |
+
+## Foldables, tablets and split screen
+
+Sheets re-snap to the right detent when the device folds or unfolds mid-gesture, and stay clear of side safe areas such as camera cutouts and system rails.
+
+- **iPhone Duo**: tested on the folded cover screen, the unfolded inner screen, and while folding and unfolding live.
+- **Android foldables (Galaxy Z Fold, Pixel Fold), tablets and multi-window**: Sheets follow the live window size.
 
 ## Installation
 
