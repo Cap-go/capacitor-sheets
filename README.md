@@ -273,7 +273,7 @@ Defaults, all overridable through `enteringAnimationSettings`, `exitingAnimation
 
 ## Foldables, tablets and split screen
 
-Sheets re-snap to the right detent when the device folds or unfolds. If the fold happens during a drag, the sheet keeps following the finger and snaps to the nearest remeasured detent on release. Sheets with side insets enabled stay clear of side safe areas such as camera cutouts and system rails; a sheet with `safe-area="none"`, such as a full-bleed lightbox, gets no side clearance.
+Sheets re-snap to the right detent when the device folds or unfolds. If the fold happens during a drag, the sheet keeps following the finger and snaps to a remeasured detent on release: slow releases pick the nearest detent, and releases above 700 px/s pick the detent ahead in the swipe direction. Sheets with side insets enabled stay clear of side safe areas such as camera cutouts and system rails; a sheet with `safe-area="none"`, such as a full-bleed lightbox, gets no side clearance.
 
 - **iPhone Duo**: tested on the iPhone Duo simulator (iOS 27.2) on the folded cover screen, the unfolded inner screen, and through a live fold and unfold.
 - **Android foldables**: tested on a Pixel 9 Pro Fold emulator (Android 16) folded, unfolded and through a live fold. Sheets keep their detent and stay draggable after the fold.
