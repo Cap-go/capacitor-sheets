@@ -593,3 +593,14 @@ npm run dev:examples -- react vue svelte angular solid
 ```
 
 In the Capgo monorepo, use `bun` and `bunx` for local commands.
+
+<!-- capgo-related-plugins:start -->
+## Related Capgo Plugins
+
+### Related & complementary Capgo plugins
+
+- [`@capgo/capacitor-edge-to-edge`](https://github.com/Cap-go/capacitor-edge-to-edge) ([docs](https://capgo.app/docs/plugins/edge-to-edge/)) — Framework-agnostic swipeable bottom sheets, drawers, and dialogs for Capacitor apps. Pairs naturally with `capacitor-transitions` and `capacitor-native-navigation`.
+- [`@capgo/capacitor-native-navigation`](https://github.com/Cap-go/capacitor-native-navigation) ([docs](https://capgo.app/docs/plugins/native-navigation/)) — Pair native navigation bars/tabs (`capacitor-native-navigation`) with swipeable bottom sheets & drawers (`capacitor-sheets`).
+- [`@capgo/capacitor-transitions`](https://github.com/Cap-go/capacitor-transitions) ([docs](https://capgo.app/docs/plugins/transitions/)) — Framework-agnostic Capacitor UI primitives: combine page transitions (`capacitor-transitions`) with swipeable sheets & drawers (`capacitor-sheets`).
+
+<!-- capgo-related-plugins:end -->
