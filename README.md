@@ -595,6 +595,7 @@ npm run dev:examples -- react vue svelte angular solid
 In the Capgo monorepo, use `bun` and `bunx` for local commands.
 
 <!-- capgo-related-plugins:start -->
+
 ## Related Capgo Plugins
 
 ### Related & complementary Capgo plugins
