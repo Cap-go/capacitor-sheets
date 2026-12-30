@@ -4,3 +4,4 @@ examples/*/dist/
 example-app/
 ios/
 android/
+/README.md
